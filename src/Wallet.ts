@@ -1,0 +1,100 @@
+export const currencies = ['BDT', 'USDT', 'INR'] as const;
+export type Currency = (typeof currencies)[number];
+export const actions = ['deposit', 'withdraw', 'trade'] as const;
+export type Action = (typeof actions)[number];
+export const accountingKinds = [
+  'deposit',
+  'income',
+  'expense',
+  'adjustment',
+] as const;
+export type AccountingKind = (typeof accountingKinds)[number];
+export type Entry = {
+  id: number;
+  kind: Action | AccountingKind;
+  amount: number;
+  stake: number;
+  rate: number;
+  status: string;
+  time: number;
+  note?: string;
+  reverses?: number | null;
+};
+export type Settings = {
+  name: string;
+  currency: Currency;
+  features: Record<Action, boolean>;
+  presets: Record<Currency, number[]>;
+};
+export type Wallet = {
+  events: Entry[];
+  balance: number;
+  deposit: number;
+  profit: number;
+  rate: number;
+  income?: number;
+  expense?: number;
+  adjustment?: number;
+  netProfit?: number;
+  withdrawn?: number;
+  reserved?: number;
+  currency?: Currency;
+  settings?: Settings;
+  audit?: {
+    id: number;
+    time: number;
+    action: string;
+    currency: Currency;
+    detail: string;
+  }[];
+};
+export const defaultSettings: Settings = {
+  name: 'Cash',
+  currency: 'BDT',
+  features: { deposit: true, withdraw: true, trade: true },
+  presets: {
+    BDT: [50000, 100000, 200000, 300000],
+    USDT: [5000000, 10000000, 20000000, 50000000],
+    INR: [50000, 100000, 200000, 300000],
+  },
+};
+const precision = { BDT: 2, USDT: 6, INR: 2 };
+const symbols = { BDT: '৳', USDT: 'USDT ', INR: '₹' };
+
+export function parseAmount(value: string, currency: Currency) {
+  const parts = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value.trim());
+  const digits = precision[currency];
+  if (!parts || (parts[3]?.length ?? 0) > digits) return NaN;
+  const units = Number(parts[2] + (parts[3] ?? '').padEnd(digits, '0'));
+  return Number.isSafeInteger(units) ? (parts[1] ? -units : units) : NaN;
+}
+
+export function inputAmount(amount: number, currency: Currency) {
+  const digits = precision[currency];
+  const value = String(Math.abs(amount)).padStart(digits + 1, '0');
+  const fraction = value.slice(-digits).replace(/0+$/, '');
+  return `${amount < 0 ? '-' : ''}${value.slice(0, -digits)}${
+    fraction ? '.' + fraction : ''
+  }`;
+}
+
+export function money(amount: number, currency: Currency) {
+  const [whole, fraction = ''] = inputAmount(Math.abs(amount), currency).split(
+    '.',
+  );
+  const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${symbols[currency]}${grouped}.${fraction.padEnd(2, '0')}`;
+}
+
+export const pnl = (amount: number, currency: Currency) =>
+  (amount < 0 ? '−' : '+') + money(amount, currency);
+
+export function estimateTrade(amount: number, rate: number) {
+  if (!Number.isSafeInteger(amount) || amount <= 0) return 0;
+  return (
+    Math.sign(rate) *
+    Number(
+      (BigInt(amount) * BigInt(Math.abs(rate)) + BigInt(5000)) / BigInt(10000),
+    )
+  );
+}

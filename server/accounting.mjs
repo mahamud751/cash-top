@@ -1,0 +1,114 @@
+export const currencies = ['BDT', 'USDT', 'INR'];
+export const actions = ['deposit', 'withdraw', 'trade'];
+export const defaultSettings = {
+  name: 'Cash',
+  currency: 'BDT',
+  features: { deposit: true, withdraw: true, trade: true },
+  presets: {
+    BDT: [50000, 100000, 200000, 300000],
+    USDT: [5000000, 10000000, 20000000, 50000000],
+    INR: [50000, 100000, 200000, 300000],
+  },
+};
+
+export function requireValue(condition, message) {
+  if (!condition) throw Error(message);
+}
+
+export function validateSettings(settings) {
+  const { name, currency, features, presets } = settings ?? {};
+  requireValue(
+    typeof name === 'string' &&
+      /^[A-Za-z0-9][A-Za-z0-9 .&'_-]{0,39}$/.test(name.trim()),
+    'Enter an English app name of 1 to 40 characters',
+  );
+  requireValue(
+    currencies.includes(currency),
+    'Choose a supported default currency',
+  );
+  requireValue(
+    actions.every(action => typeof features?.[action] === 'boolean'),
+    'Choose which features to enable',
+  );
+  requireValue(
+    currencies.every(code => {
+      const amounts = presets?.[code];
+      return (
+        Array.isArray(amounts) &&
+        amounts.length === 4 &&
+        new Set(amounts).size === 4 &&
+        amounts.every(value => Number.isSafeInteger(value) && value > 0)
+      );
+    }),
+    'Enter four distinct, positive deposit presets for each currency',
+  );
+  return {
+    name: name.trim(),
+    currency,
+    features: Object.fromEntries(
+      actions.map(action => [action, features[action]]),
+    ),
+    presets: Object.fromEntries(currencies.map(code => [code, presets[code]])),
+  };
+}
+
+export function totals(events) {
+  const result = {
+    balance: 0n,
+    deposit: 0n,
+    profit: 0n,
+    income: 0n,
+    expense: 0n,
+    adjustment: 0n,
+    withdrawn: 0n,
+    reserved: 0n,
+  };
+  for (const entry of events) {
+    if (entry.status === 'declined') continue;
+    const amount = BigInt(entry.amount);
+    switch (entry.kind) {
+      case 'deposit':
+        result.deposit += amount;
+        break;
+      case 'trade':
+        result.profit += amount;
+        break;
+      case 'income':
+        result.income += amount;
+        break;
+      case 'expense':
+        result.expense += amount;
+        break;
+      case 'adjustment':
+        result.adjustment += amount;
+        break;
+      case 'withdraw':
+        result[entry.status === 'pending' ? 'reserved' : 'withdrawn'] += amount;
+        break;
+    }
+  }
+  result.netProfit = result.profit + result.income - result.expense;
+  result.balance =
+    result.deposit +
+    result.netProfit +
+    result.adjustment -
+    result.withdrawn -
+    result.reserved;
+  return Object.fromEntries(
+    Object.entries(result).map(([key, value]) => {
+      const amount = Number(value);
+      requireValue(
+        Number.isSafeInteger(amount),
+        'Wallet amount exceeds the supported range',
+      );
+      return [key, amount];
+    }),
+  );
+}
+
+export function settleTrade(amount, rate) {
+  return (
+    Math.sign(rate) *
+    Number((BigInt(amount) * BigInt(Math.abs(rate)) + 5000n) / 10000n)
+  );
+}
