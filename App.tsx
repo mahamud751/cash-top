@@ -14,10 +14,13 @@ import {
   StyleSheet as S,
   Text,
   TextInput,
+  type TextInputProps,
   View,
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { Chart, Icon, IconName, Mark, Orbit } from './src/Visuals';
+import { minute, simulatedCandles, timeframes } from './src/Candles';
+import { CandleChart, Chart, Icon, IconName, Mark, Orbit } from './src/Visuals';
+import { clearSession, loadSession, saveSession } from './src/Session';
 
 import {
   accountingKinds,
@@ -33,22 +36,26 @@ import {
   type Action,
   type Currency,
   type Entry,
+  type Session,
   type Settings,
   type Wallet,
 } from './src/Wallet';
 
+type FieldProps = TextInputProps & { label: string };
 type Tab = 'Home' | 'Trade' | 'Activity' | 'Admin';
 let api = __DEV__ ? 'http://127.0.0.1:4100' : 'https://topup.crazysolve.com';
-const ink = '#24222b',
-  muted = '#716e79',
-  purple = '#7952bd',
-  lime = '#d9f88c';
+const ink = '#10201b',
+  muted = '#66736e',
+  accent = '#0f6b4f',
+  mint = '#a9ebc8',
+  rose = '#ffb9b4',
+  line = '#e6eae8';
 const rateText = (r: number) =>
   (r < 0 ? '−' : '+') + (Math.abs(r) / 100).toFixed(2) + '%';
 const day = (t: number) =>
   new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 const titles = {
-  deposit: 'bKash deposit',
+  deposit: 'Demo bKash deposit',
   withdraw: 'Withdrawal',
   trade: 'Demo trade',
   income: 'Other income',
@@ -65,14 +72,21 @@ const nav: Record<Tab, IconName> = {
   Activity: 'activity',
   Admin: 'admin',
 };
-async function request(
+let sessionToken = '';
+let onSessionExpired = () => {};
+async function request<T = Wallet>(
   route: string,
   body?: object,
   key = '',
-): Promise<Wallet> {
+): Promise<T> {
+  const token = sessionToken;
   const options = {
     method: body ? 'POST' : 'GET',
-    headers: { 'Content-Type': 'application/json', 'x-admin-pin': key },
+    headers: {
+      'Content-Type': 'application/json',
+      'x-admin-pin': key,
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
   };
   let res;
@@ -82,7 +96,7 @@ async function request(
     if (
       !__DEV__ ||
       Platform.OS !== 'android' ||
-      body ||
+      (body && !route.startsWith('/auth/')) ||
       api.includes('10.0.2.2')
     ) {
       throw e;
@@ -92,6 +106,7 @@ async function request(
     if (res.ok) api = emulatorApi;
   }
   const result = await res.json();
+  if (res.status === 401 && token && token === sessionToken) onSessionExpired();
   if (!res.ok) throw Error(result.error);
   return result;
 }
@@ -109,15 +124,176 @@ function Button({
       accessibilityRole="button"
       disabled={busy}
       onPress={onPress}
-      style={s.primary}
+      accessibilityState={{ disabled: busy, busy }}
+      style={({ pressed }) => [
+        s.primary,
+        pressed && s.pressed,
+        busy && s.disabled,
+      ]}
     >
       <Text style={s.primaryText}>{busy ? 'Please wait…' : label}</Text>
     </Pressable>
   );
 }
-function Row({ e, currency }: { e: Entry; currency: Currency }) {
-  const value =
-    e.kind === 'withdraw' || e.kind === 'expense' ? -e.amount : e.amount;
+function Field({ label, style, secureTextEntry, ...props }: FieldProps) {
+  const [focused, setFocused] = useState(false);
+  const [shown, setShown] = useState(false);
+  return (
+    <View style={s.field}>
+      <Text style={s.fieldLabel}>{label}</Text>
+      <View style={[s.inputBox, focused && s.inputFocused]}>
+        <TextInput
+          accessibilityLabel={label}
+          placeholderTextColor="#9aa5a0"
+          selectionColor={accent}
+          {...props}
+          secureTextEntry={secureTextEntry && !shown}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          style={[s.fieldInput, style]}
+        />
+        {secureTextEntry && (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={shown ? 'Hide password' : 'Show password'}
+            hitSlop={8}
+            onPress={() => setShown(!shown)}
+          >
+            <Text style={s.link}>{shown ? 'Hide' : 'Show'}</Text>
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
+}
+function Empty({ text }: { text: string }) {
+  return (
+    <View style={s.empty}>
+      <View style={s.emptyIcon}>
+        <Icon name="activity" color={accent} size={22} />
+      </View>
+      <Text style={s.body}>{text}</Text>
+    </View>
+  );
+}
+const entryValue = (e: Entry) =>
+  e.kind === 'withdraw' || e.kind === 'expense' ? -e.amount : e.amount;
+const activityFilters = [
+  'All',
+  'Deposit',
+  'Trade',
+  'Withdraw',
+  'Other',
+] as const;
+type ActivityFilter = (typeof activityFilters)[number];
+function dayLabel(time: number) {
+  const date = new Date(time);
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) return 'Today';
+  now.setDate(now.getDate() - 1);
+  if (date.toDateString() === now.toDateString()) return 'Yesterday';
+  return date.toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+function Activity({
+  wallet,
+  currency,
+}: {
+  wallet: Wallet;
+  currency: Currency;
+}) {
+  const [filter, setFilter] = useState<ActivityFilter>('All');
+  const entries = wallet.events.filter(e =>
+    filter === 'All'
+      ? true
+      : filter === 'Other'
+      ? ['income', 'expense', 'adjustment'].includes(e.kind)
+      : e.kind === filter.toLowerCase(),
+  );
+  const groups: { label: string; entries: Entry[] }[] = [];
+  for (const e of entries) {
+    const label = dayLabel(e.time);
+    const last = groups[groups.length - 1];
+    if (last?.label === label) last.entries.push(e);
+    else groups.push({ label, entries: [e] });
+  }
+  const values = entries.filter(e => e.status !== 'declined').map(entryValue);
+  const sum = (list: number[]) => list.reduce((n, v) => n + v, 0);
+  const totals = [
+    ['Money in', sum(values.filter(v => v > 0)), 'deposit'],
+    ['Money out', -sum(values.filter(v => v < 0)), 'withdraw'],
+  ] as const;
+  return (
+    <>
+      <View style={s.actions}>
+        {totals.map(([label, amount, icon]) => (
+          <View key={label} style={s.totalCard}>
+            <View style={[s.totalIcon, s[icon]]}>
+              <Icon
+                name={icon}
+                size={17}
+                color={icon === 'deposit' ? accent : '#9a4f16'}
+              />
+            </View>
+            <View style={s.grow}>
+              <Text style={s.small}>{label}</Text>
+              <Text style={s.totalValue} numberOfLines={1} adjustsFontSizeToFit>
+                {money(amount, currency)}
+              </Text>
+            </View>
+          </View>
+        ))}
+      </View>
+      <View style={s.filterBar}>
+        {activityFilters.map(f => (
+          <Pressable
+            key={f}
+            accessibilityRole="button"
+            accessibilityState={{ selected: filter === f }}
+            onPress={() => setFilter(f)}
+            style={[s.filterItem, filter === f && s.filterActive]}
+          >
+            <Text
+              numberOfLines={1}
+              maxFontSizeMultiplier={1.15}
+              style={[s.filterText, filter === f && s.filterTextActive]}
+            >
+              {f}
+            </Text>
+          </Pressable>
+        ))}
+      </View>
+      {groups.map(group => (
+        <View key={group.label} style={s.group}>
+          <Text style={s.groupLabel}>{group.label}</Text>
+          <View style={s.list}>
+            {group.entries.map(e => (
+              <Row key={e.id} e={e} currency={currency} showTime />
+            ))}
+          </View>
+        </View>
+      ))}
+      {!entries.length && (
+        <View style={s.list}>
+          <Empty text="No transactions yet." />
+        </View>
+      )}
+    </>
+  );
+}
+function Row({
+  e,
+  currency,
+  showTime = false,
+}: {
+  e: Entry;
+  currency: Currency;
+  showTime?: boolean;
+}) {
+  const value = entryValue(e);
   const icon =
     e.kind === 'income'
       ? 'deposit'
@@ -136,12 +312,51 @@ function Row({ e, currency }: { e: Entry; currency: Currency }) {
         <Text style={s.bold}>
           {e.reverses ? `${title} reversal · #${e.reverses}` : title}
         </Text>
-        <Text style={s.small}>
-          {day(e.time)} · {e.status}
-        </Text>
+        <View style={s.meta}>
+          <Text style={s.small}>
+            {showTime
+              ? new Date(e.time).toLocaleTimeString('en-GB', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })
+              : day(e.time)}
+          </Text>
+          <View
+            style={[
+              s.pill,
+              e.status === 'pending' && s.pillPending,
+              e.status === 'approved' && s.pillApproved,
+              e.status === 'declined' && s.pillDeclined,
+            ]}
+          >
+            <Text
+              style={[
+                s.pillText,
+                e.status === 'approved' && s.credit,
+                e.status === 'declined' && s.debit,
+              ]}
+            >
+              {e.status}
+            </Text>
+          </View>
+        </View>
+        {showTime && e.kind === 'trade' && !e.reverses && e.stake > 0 && (
+          <Text style={s.small}>
+            {money(e.stake, currency)} at {rateText(e.rate)}
+          </Text>
+        )}
         {!!e.note && <Text style={s.small}>{e.note}</Text>}
       </View>
-      <Text style={[s.bold, value >= 0 && s.credit]}>
+      <Text
+        style={[
+          s.amount,
+          e.status === 'declined'
+            ? s.declined
+            : value >= 0
+            ? s.credit
+            : (e.kind === 'trade' || e.kind === 'expense') && s.debit,
+        ]}
+      >
         {e.status === 'declined'
           ? money(value, currency)
           : pnl(value, currency)}
@@ -200,12 +415,123 @@ function Performance({
           ))}
         </View>
       </View>
-      <Text style={s.figure}>{pnl(total, currency)}</Text>
-      <Text style={s.small}>Net profit / loss</Text>
+      <View>
+        <Text style={[s.figure, total < 0 && s.debit]}>
+          {pnl(total, currency)}
+        </Text>
+        <Text style={s.small}>
+          Simulated net profit / loss, last {days} days
+        </Text>
+      </View>
       <Chart
         values={values}
         labels={[day(dates[0]), day(dates[Math.floor(days / 2)]), 'Today']}
       />
+    </View>
+  );
+}
+function SimulatedMarket() {
+  const [step, setStep] = useState<number>(timeframes[0].step);
+  const [now, setNow] = useState(Date.now);
+  const [width, setWidth] = useState(0);
+  const [selectedTime, setSelectedTime] = useState<number | null>(null);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), minute / 4);
+    return () => clearInterval(timer);
+  }, []);
+  const candles = simulatedCandles(now, step);
+  const found = candles.findIndex(c => c.time === selectedTime);
+  const shown = candles[found < 0 ? candles.length - 1 : found];
+  const change = ((shown.close - shown.open) / shown.open) * 100;
+  const high = Math.max(...candles.map(c => c.high));
+  const low = Math.min(...candles.map(c => c.low));
+  const time = (t: number) =>
+    step >= 1440 * minute
+      ? day(t)
+      : new Date(t).toLocaleTimeString('en-GB', {
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+  return (
+    <View style={s.card}>
+      <View style={s.between}>
+        <Text style={s.bold}>Demo index</Text>
+        <View style={s.segment}>
+          {timeframes.map(frame => (
+            <Pressable
+              key={frame.label}
+              accessibilityRole="button"
+              accessibilityState={{ selected: frame.step === step }}
+              onPress={() => {
+                setStep(frame.step);
+                setSelectedTime(null);
+              }}
+              style={[s.range, frame.step === step && s.selected]}
+            >
+              <Text style={s.tiny}>{frame.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+      <View style={s.simulated}>
+        <Text style={s.simulatedText}>Simulated · not market data</Text>
+      </View>
+      <View>
+        <Text style={s.figure}>{shown.close.toFixed(2)}</Text>
+        <Text style={[s.small, change < 0 ? s.debit : s.credit]}>
+          {(change < 0 ? '−' : '+') + Math.abs(change).toFixed(2)}% this candle
+        </Text>
+      </View>
+      <View style={s.candleArea}>
+        <Pressable
+          style={s.grow}
+          accessibilityRole="image"
+          accessibilityLabel={`Simulated candle chart from ${low.toFixed(
+            2,
+          )} to ${high.toFixed(2)}`}
+          onLayout={e => setWidth(e.nativeEvent.layout.width)}
+          onPress={e => {
+            if (!width) return;
+            const index = Math.floor(
+              (e.nativeEvent.locationX / width) * candles.length,
+            );
+            const tapped = candles[index]?.time ?? null;
+            setSelectedTime(tapped === selectedTime ? null : tapped);
+          }}
+        >
+          <View pointerEvents="none">
+            <CandleChart
+              candles={candles}
+              selected={found < 0 ? null : found}
+            />
+          </View>
+        </Pressable>
+        <View style={s.axis}>
+          {[high, (high + low) / 2, low].map((price, i) => (
+            <Text key={i} style={s.axisText}>
+              {price.toFixed(2)}
+            </Text>
+          ))}
+        </View>
+      </View>
+      <View style={s.ohlc}>
+        <Text style={s.axisText}>{time(candles[0].time)}</Text>
+        <Text style={s.axisText}>{time(candles[candles.length - 1].time)}</Text>
+      </View>
+      <View style={s.ohlc}>
+        {(['open', 'high', 'low', 'close'] as const).map(part => (
+          <View key={part}>
+            <Text style={s.axisText}>
+              {part[0].toUpperCase() + part.slice(1)}
+            </Text>
+            <Text style={s.amount}>{shown[part].toFixed(2)}</Text>
+          </View>
+        ))}
+      </View>
+      <Text style={s.small}>
+        For illustration only. This chart does not decide demo trade results;
+        the simulation rate above does.
+      </Text>
     </View>
   );
 }
@@ -219,7 +545,7 @@ function CurrencyChoices({
   disabled?: boolean;
 }) {
   return (
-    <View style={s.filters}>
+    <View style={s.segmentWide}>
       {currencies.map(code => (
         <Pressable
           key={code}
@@ -227,9 +553,11 @@ function CurrencyChoices({
           accessibilityState={{ selected: value === code, disabled }}
           disabled={disabled}
           onPress={() => onChange(code)}
-          style={[s.chip, value === code && s.activeChip]}
+          style={[s.segmentItem, value === code && s.segmentActive]}
         >
-          <Text style={s.bold}>{code}</Text>
+          <Text style={[s.segmentText, value === code && s.segmentTextActive]}>
+            {code}
+          </Text>
         </Pressable>
       ))}
     </View>
@@ -556,7 +884,138 @@ function AdminAccounting({
     </>
   );
 }
-function Dashboard() {
+function SignIn({
+  notice,
+  onSignIn,
+}: {
+  notice: string;
+  onSignIn: (session: Session) => void;
+}) {
+  const [registering, setRegistering] = useState(false);
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(notice);
+  async function submit() {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      onSignIn(
+        await request<Session>(registering ? '/auth/register' : '/auth/login', {
+          email,
+          password,
+          ...(registering ? { name, phone } : {}),
+        }),
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Please try again');
+      setBusy(false);
+    }
+  }
+  return (
+    <SafeAreaView style={s.app}>
+      <StatusBar barStyle="dark-content" />
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={s.grow}
+      >
+        <ScrollView
+          contentContainerStyle={s.page}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={s.authBrand}>
+            <Mark />
+            <Text style={s.logo}>{defaultSettings.name}</Text>
+            <View style={s.spacer} />
+            <View style={s.demo}>
+              <View style={s.dot} />
+              <Text style={s.tiny}>Demo</Text>
+            </View>
+          </View>
+          <View style={s.authHead}>
+            <Text style={s.title}>
+              {registering ? 'Create account' : 'Welcome back'}
+            </Text>
+            <Text style={s.body}>
+              This is a demo wallet. All funds and trades are simulated.
+            </Text>
+          </View>
+          <View style={s.form}>
+            {registering && (
+              <Field
+                label="Name"
+                placeholder="Full name"
+                autoCapitalize="words"
+                autoComplete="name"
+                maxLength={80}
+                value={name}
+                onChangeText={setName}
+              />
+            )}
+            <Field
+              label="Email"
+              placeholder="you@example.com"
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="email"
+              maxLength={254}
+              value={email}
+              onChangeText={setEmail}
+            />
+            {registering && (
+              <Field
+                label="Phone"
+                placeholder="Phone number"
+                keyboardType="phone-pad"
+                autoComplete="tel"
+                value={phone}
+                onChangeText={setPhone}
+              />
+            )}
+            <Field
+              label="Password"
+              placeholder="At least 8 characters"
+              secureTextEntry
+              autoCapitalize="none"
+              autoComplete={registering ? 'new-password' : 'current-password'}
+              value={password}
+              onChangeText={setPassword}
+            />
+            {error ? (
+              <Text accessibilityRole="alert" style={s.error}>
+                {error}
+              </Text>
+            ) : null}
+            <Button
+              label={registering ? 'Create demo account' : 'Continue'}
+              busy={busy}
+              onPress={submit}
+            />
+            <Pressable
+              accessibilityRole="button"
+              disabled={busy}
+              onPress={() => {
+                setRegistering(!registering);
+                setError('');
+              }}
+            >
+              <Text style={[s.link, s.centerText]}>
+                {registering
+                  ? 'Already have an account? Sign in'
+                  : 'New here? Create an account'}
+              </Text>
+            </Pressable>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
+function Dashboard({ onSignOut }: { onSignOut: () => void }) {
   const [selection, selectCurrency] = useState<Currency | null>(null);
   const [tab, setTab] = useState<Tab>('Home'),
     [wallet, setWallet] = useState<Wallet | null>(null),
@@ -567,8 +1026,8 @@ function Dashboard() {
     [amount, setAmount] = useState('500'),
     [key, setKey] = useState(''),
     [admin, setAdmin] = useState(false),
+    [userId, setUserId] = useState(0),
     [percent, setPercent] = useState(''),
-    [filter, setFilter] = useState('All'),
     [hidden, hide] = useState(false),
     [error, setError] = useState('');
   const submission = useRef({ details: '', token: '' });
@@ -577,7 +1036,8 @@ function Dashboard() {
     epoch = useRef(0);
   const settings = wallet?.settings ?? defaultSettings;
   const currency = selection ?? settings.currency;
-  const adminKey = admin ? key : '';
+  // Only the Admin tab shows the selected user's wallet.
+  const adminKey = admin && tab === 'Admin' ? key : '';
   const pendingRefresh = useRef<number | null>(null);
   const actionCurrency = useRef<Currency | null>(null);
   const refresh = useCallback(
@@ -593,7 +1053,11 @@ function Dashboard() {
       try {
         const route = adminKey ? '/admin/audit' : '/wallet';
         const load = (code: Currency) =>
-          request(`${route}?currency=${code}`, undefined, adminKey);
+          request(
+            `${route}?currency=${code}${adminKey ? `&userId=${userId}` : ''}`,
+            undefined,
+            adminKey,
+          );
         let w = await load(currency);
         const target = selection ?? w.settings?.currency ?? currency;
         if (target !== currency) w = await load(target);
@@ -609,6 +1073,7 @@ function Dashboard() {
           e.message === 'Incorrect admin key'
         ) {
           setAdmin(false);
+          setWallet(null);
           setKey('');
           setError('The admin key has expired. Unlock the console again.');
         } else if (showSpinner) {
@@ -621,7 +1086,7 @@ function Dashboard() {
         if (n === epoch.current) setRefresh(false);
       }
     },
-    [adminKey, currency, selection],
+    [adminKey, currency, selection, userId],
   );
   const invalidateRefresh = useCallback(() => {
     epoch.current++;
@@ -653,9 +1118,14 @@ function Dashboard() {
     setError('');
     try {
       const privileged = route.startsWith('/admin/');
-      let payload: { currency: Currency; requestId?: string } = {
+      let payload: {
+        currency: Currency;
+        requestId?: string;
+        userId?: number;
+      } = {
         ...body,
         currency,
+        ...(privileged ? { userId } : {}),
       };
       if (privileged && route !== '/admin/unlock') {
         const details = JSON.stringify([route, payload]);
@@ -727,7 +1197,19 @@ function Dashboard() {
       },
     );
   }
+  function selectUser(id: number) {
+    if (lock.current || id === userId) return;
+    epoch.current++;
+    setError('');
+    setWallet(null);
+    setUserId(id);
+  }
   function move(t: Tab) {
+    if (lock.current) return;
+    if (admin && (t === 'Admin') !== (tab === 'Admin')) {
+      epoch.current++;
+      setWallet(null);
+    }
     setTab(t);
     setError('');
   }
@@ -741,7 +1223,7 @@ function Dashboard() {
     </Text>
   ) : null;
   return (
-    <SafeAreaView style={s.app}>
+    <SafeAreaView edges={['top', 'left', 'right']} style={s.app}>
       <StatusBar barStyle="dark-content" />
       <View style={s.header}>
         <View style={s.brand}>
@@ -754,6 +1236,9 @@ function Dashboard() {
           <View style={s.dot} />
           <Text style={s.tiny}>Demo wallet</Text>
         </View>
+        <Pressable accessibilityRole="button" hitSlop={9} onPress={onSignOut}>
+          <Text style={[s.link, s.signOut]}>Sign out</Text>
+        </Pressable>
       </View>
       <ScrollView
         key={tab}
@@ -763,6 +1248,11 @@ function Dashboard() {
           <RefreshControl refreshing={refreshing} onRefresh={() => refresh()} />
         }
       >
+        {tab === 'Home' && !!wallet?.name && (
+          <Text style={s.greeting} numberOfLines={1}>
+            Hi, {wallet.name}
+          </Text>
+        )}
         <Text style={s.title}>
           {tab === 'Home'
             ? 'Wallet overview'
@@ -784,7 +1274,7 @@ function Dashboard() {
           </View>
         ) : null}
         {(!wallet || (wallet.currency ?? 'BDT') !== currency) && !problem ? (
-          <ActivityIndicator color={purple} />
+          <ActivityIndicator color={accent} />
         ) : null}
         {wallet && (wallet.currency ?? 'BDT') === currency && (
           <>
@@ -802,7 +1292,7 @@ function Dashboard() {
                       hitSlop={9}
                       onPress={() => hide(!hidden)}
                     >
-                      <Icon name="eye" size={17} color="#ded8ed" />
+                      <Icon name="eye" size={17} color="#c9ddd4" />
                     </Pressable>
                   </View>
                   <Text
@@ -822,7 +1312,14 @@ function Dashboard() {
                     <View style={s.rule} />
                     <View>
                       <Text style={s.light}>Net P/L</Text>
-                      <Text style={[s.heroValue, { color: lime }]}>
+                      <Text
+                        style={[
+                          s.heroValue,
+                          (wallet.netProfit ?? wallet.profit) < 0
+                            ? s.heroLoss
+                            : s.heroGain,
+                        ]}
+                      >
                         {hidden
                           ? '••••'
                           : pnl(wallet.netProfit ?? wallet.profit, currency)}
@@ -840,18 +1337,14 @@ function Dashboard() {
                           onPress={() =>
                             a === 'trade' ? move('Trade') : open(a)
                           }
-                          style={[
+                          style={({ pressed }) => [
                             s.quick,
-                            {
-                              backgroundColor: [
-                                '#e5f4c6',
-                                '#eae3f7',
-                                '#f5e8dd',
-                              ][i],
-                            },
+                            pressed && s.pressed,
                           ]}
                         >
-                          <Icon name={a} />
+                          <View style={s.quickIcon}>
+                            <Icon name={a} color={accent} size={21} />
+                          </View>
                           <Text style={s.bold}>
                             {['Deposit', 'Withdraw', 'Trade'][i]}
                           </Text>
@@ -870,6 +1363,7 @@ function Dashboard() {
                   {wallet.events.slice(0, 3).map(e => (
                     <Row key={e.id} e={e} currency={currency} />
                   ))}
+                  {!wallet.events.length && <Empty text="No activity yet." />}
                 </View>
               </>
             )}
@@ -877,12 +1371,18 @@ function Dashboard() {
               <>
                 <View style={s.darkCard}>
                   <Text style={s.light}>Admin-set simulation rate</Text>
-                  <Text style={s.balance}>{rateText(wallet.rate)}</Text>
+                  <Text
+                    style={[
+                      s.balance,
+                      wallet.rate < 0 ? s.heroLoss : s.heroGain,
+                    ]}
+                  >
+                    {rateText(wallet.rate)}
+                  </Text>
                   <Text style={s.light}>
                     Each demo trade settles immediately at the displayed rate.
                   </Text>
                 </View>
-                <Performance wallet={wallet} currency={currency} tradesOnly />
                 {settings.features.trade ? (
                   <Button
                     label="Place demo trade"
@@ -893,63 +1393,28 @@ function Dashboard() {
                     Trading is disabled by the administrator.
                   </Text>
                 )}
+                <SimulatedMarket />
+                <Performance wallet={wallet} currency={currency} tradesOnly />
               </>
             )}
             {tab === 'Activity' && (
-              <>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={s.filters}
-                >
-                  {[
-                    'All',
-                    'Deposit',
-                    'Trade',
-                    'Withdraw',
-                    'Income',
-                    'Expense',
-                    'Adjustment',
-                  ].map(f => (
-                    <Pressable
-                      key={f}
-                      onPress={() => setFilter(f)}
-                      style={[s.chip, filter === f && s.activeChip]}
-                    >
-                      <Text style={s.bold}>{f}</Text>
-                    </Pressable>
-                  ))}
-                </ScrollView>
-                <View style={s.list}>
-                  {wallet.events
-                    .filter(
-                      e => filter === 'All' || e.kind === filter.toLowerCase(),
-                    )
-                    .map(e => (
-                      <Row key={e.id} e={e} currency={currency} />
-                    ))}
-                  {!wallet.events.some(
-                    e => filter === 'All' || e.kind === filter.toLowerCase(),
-                  ) && <Text style={s.body}>No transactions yet.</Text>}
-                </View>
-              </>
+              <Activity wallet={wallet} currency={currency} />
             )}
             {tab === 'Admin' &&
               (!admin ? (
                 <View style={s.card}>
-                  <Icon name="admin" color={purple} size={30} />
+                  <Icon name="admin" color={accent} size={30} />
                   <Text style={s.section}>Administrator access</Text>
                   <Text style={s.body}>
                     Use your admin key to manage accounting and app settings.
                   </Text>
-                  <TextInput
-                    accessibilityLabel="Admin key"
-                    placeholder="Admin key"
+                  <Field
+                    label="Admin key"
+                    placeholder="Enter your admin key"
                     secureTextEntry
                     autoCapitalize="none"
                     value={key}
                     onChangeText={setKey}
-                    style={s.input}
                   />
                   {err}
                   <Button
@@ -966,6 +1431,38 @@ function Dashboard() {
               ) : (
                 <>
                   {err}
+                  <View style={s.card}>
+                    <Text style={s.section}>User wallet</Text>
+                    <View style={s.filters}>
+                      {wallet.users?.map(u => (
+                        <Pressable
+                          key={u.id}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: u.id === userId }}
+                          disabled={busy}
+                          onPress={() => selectUser(u.id)}
+                          style={[s.chip, u.id === userId && s.activeChip]}
+                        >
+                          <Text style={s.bold}>
+                            {(u.name || u.email) +
+                              (u.pending ? ` · ${u.pending} pending` : '')}
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                    {wallet.users
+                      ?.filter(u => u.id === userId && u.email)
+                      .map(u => (
+                        <Text key={u.id} selectable style={s.body}>
+                          {[u.name, u.email, u.phone]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </Text>
+                      ))}
+                    <Text style={s.small}>
+                      Pending counts cover all currencies.
+                    </Text>
+                  </View>
                   <AdminSettings
                     settings={settings}
                     busy={busy}
@@ -976,6 +1473,9 @@ function Dashboard() {
                       <Text style={s.section}>Trade return</Text>
                       <Pressable
                         onPress={() => {
+                          if (lock.current) return;
+                          epoch.current++;
+                          setWallet(null);
                           setAdmin(false);
                           setKey('');
                         }}
@@ -1044,7 +1544,7 @@ function Dashboard() {
                     ))
                   )}
                   <AdminAccounting
-                    key={currency}
+                    key={`${userId}:${currency}`}
                     wallet={wallet}
                     currency={currency}
                     busy={busy}
@@ -1056,7 +1556,7 @@ function Dashboard() {
           </>
         )}
       </ScrollView>
-      <View style={s.nav}>
+      <SafeAreaView edges={['bottom']} style={s.nav}>
         {(Object.keys(nav) as Tab[]).map(t => (
           <Pressable
             key={t}
@@ -1065,19 +1565,19 @@ function Dashboard() {
             onPress={() => move(t)}
             style={s.navItem}
           >
-            <View style={[s.navIcon, tab === t && s.activeChip]}>
+            <View style={[s.navIcon, tab === t && s.navActive]}>
               <Icon
                 name={nav[t]}
-                color={tab === t ? purple : muted}
+                color={tab === t ? accent : muted}
                 size={20}
               />
             </View>
-            <Text style={[s.tiny, { color: tab === t ? purple : muted }]}>
+            <Text style={[s.tiny, { color: tab === t ? accent : muted }]}>
               {t}
             </Text>
           </Pressable>
         ))}
-      </View>
+      </SafeAreaView>
       <Modal
         visible={action !== null && actionCurrency.current === currency}
         transparent
@@ -1091,7 +1591,11 @@ function Dashboard() {
           style={s.overlay}
         >
           <SafeAreaView edges={['bottom']} style={s.sheet}>
-            <ScrollView keyboardShouldPersistTaps="handled">
+            <View style={s.handle} />
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={s.sheetContent}
+            >
               <View style={s.between}>
                 <Text style={s.section}>
                   {action === 'deposit'
@@ -1116,7 +1620,7 @@ function Dashboard() {
                   : 'Funds are held until the admin reviews your demo request.'}
               </Text>
               {action === 'deposit' ? (
-                <View style={s.filters}>
+                <View style={s.presets}>
                   {settings.presets[currency].map(n => (
                     <Pressable
                       key={n}
@@ -1126,18 +1630,17 @@ function Dashboard() {
                         amount === inputAmount(n, currency) && s.activeChip,
                       ]}
                     >
-                      <Text style={s.bold}>{money(n, currency)}</Text>
+                      <Text style={s.presetText}>{money(n, currency)}</Text>
                     </Pressable>
                   ))}
                 </View>
               ) : (
                 <>
-                  <Text style={s.bold}>Amount in {currency}</Text>
-                  <TextInput
-                    accessibilityLabel={`Amount in ${currency}`}
+                  <Field
+                    label={`Amount in ${currency}`}
                     placeholder="0.00"
                     keyboardType="decimal-pad"
-                    style={s.input}
+                    style={s.amountInput}
                     value={amount}
                     onChangeText={setAmount}
                   />
@@ -1177,23 +1680,80 @@ function Dashboard() {
   );
 }
 export default function App() {
+  const [session, setSession] = useState<Session | null>(null);
+  const [notice, setNotice] = useState('');
+  const [loading, setLoading] = useState(true);
+  const end = useCallback((message: string) => {
+    sessionToken = '';
+    setNotice(message);
+    setSession(null);
+    clearSession().catch(() =>
+      Alert.alert(
+        'Saved sign-in not removed',
+        'This device could not remove the saved sign-in.',
+      ),
+    );
+  }, []);
+  useEffect(() => {
+    onSessionExpired = () => end('Your session expired. Sign in again.');
+    let mounted = true;
+    loadSession().then(saved => {
+      if (!mounted) return;
+      if (saved) {
+        sessionToken = saved.token;
+        setSession(saved);
+      }
+      setLoading(false);
+    });
+    return () => {
+      mounted = false;
+      onSessionExpired = () => {};
+      sessionToken = '';
+    };
+  }, [end]);
   return (
     <SafeAreaProvider>
-      <Dashboard />
+      {loading ? (
+        <SafeAreaView style={[s.app, s.center]}>
+          <ActivityIndicator color={accent} />
+        </SafeAreaView>
+      ) : session ? (
+        <Dashboard
+          key={session.token}
+          onSignOut={() => {
+            request('/auth/logout', {}).catch(() => {});
+            end('');
+          }}
+        />
+      ) : (
+        <SignIn
+          notice={notice}
+          onSignIn={next => {
+            sessionToken = next.token;
+            setSession(next);
+            saveSession(next).catch(() =>
+              Alert.alert(
+                'Sign-in not saved',
+                'You are signed in, but will need to sign in again next time.',
+              ),
+            );
+          }}
+        />
+      )}
     </SafeAreaProvider>
   );
 }
 const s = S.create({
-  trade: { backgroundColor: '#ede7fa' },
-  deposit: { backgroundColor: '#eaf3d9' },
-  withdraw: { backgroundColor: '#f8e7df' },
-  credit: { color: '#416832' },
-  app: { flex: 1, backgroundColor: '#faf9f7' },
+  app: { flex: 1, backgroundColor: '#f5f7f6' },
+  center: { justifyContent: 'center' },
+  centerText: { textAlign: 'center' },
+  spacer: { flex: 1 },
+  page: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 32, gap: 16 },
+  // Header
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 22,
+    paddingHorizontal: 20,
     paddingVertical: 12,
   },
   brand: {
@@ -1201,175 +1761,383 @@ const s = S.create({
     marginRight: 10,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    gap: 8,
   },
   logo: {
     flexShrink: 1,
     color: ink,
-    fontWeight: '900',
-    fontSize: 30,
-    letterSpacing: -1.8,
+    fontWeight: '800',
+    fontSize: 22,
+    letterSpacing: -0.7,
   },
   demo: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 11,
-    paddingVertical: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
     gap: 6,
-    backgroundColor: '#efece5',
+    backgroundColor: '#e2f1e9',
     borderRadius: 20,
   },
-  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#799354' },
-  tiny: { color: ink, fontSize: 11, fontWeight: '600' },
-  page: { paddingHorizontal: 20, paddingTop: 8, paddingBottom: 28, gap: 16 },
-  title: { fontSize: 33, letterSpacing: -1.5, fontWeight: '700', color: ink },
-  hero: {
-    padding: 21,
-    borderRadius: 23,
-    backgroundColor: '#282530',
+  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: accent },
+  signOut: { marginLeft: 12 },
+  // Sign in
+  authBrand: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 8,
+  },
+  authHead: { gap: 8, marginTop: 28, marginBottom: 6 },
+  form: { gap: 16 },
+  // Type
+  greeting: { color: muted, fontSize: 15, marginBottom: -12 },
+  title: { fontSize: 29, letterSpacing: -1, fontWeight: '700', color: ink },
+  section: { color: ink, fontSize: 18, fontWeight: '700', letterSpacing: -0.4 },
+  bold: { color: ink, fontSize: 14, fontWeight: '600' },
+  body: { fontSize: 14, lineHeight: 21, color: muted },
+  small: { color: muted, fontSize: 12.5, lineHeight: 18 },
+  tiny: { color: ink, fontSize: 11.5, fontWeight: '600' },
+  light: { color: '#c9ddd4', fontSize: 13, lineHeight: 19 },
+  link: { color: accent, fontWeight: '600', fontSize: 14, paddingVertical: 6 },
+  error: {
+    color: '#a32a2a',
+    backgroundColor: '#fdeeed',
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    fontSize: 13.5,
+    lineHeight: 19,
     overflow: 'hidden',
   },
-  art: { position: 'absolute', top: -28, right: -39, opacity: 0.9 },
+  amount: {
+    color: ink,
+    fontSize: 15,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  credit: { color: accent },
+  debit: { color: '#a32a2a' },
+  // Hero
+  hero: {
+    padding: 22,
+    borderRadius: 26,
+    backgroundColor: '#0b3b2e',
+    overflow: 'hidden',
+  },
+  darkCard: {
+    backgroundColor: '#0b3b2e',
+    padding: 22,
+    borderRadius: 26,
+    gap: 6,
+  },
+  art: { position: 'absolute', top: -30, right: -44, opacity: 0.38 },
   heroLabel: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  light: { color: '#d0cbd6', fontSize: 12, lineHeight: 18 },
   balance: {
-    fontSize: 42,
-    letterSpacing: -1.9,
+    fontSize: 40,
+    letterSpacing: -1.4,
     fontWeight: '700',
-    color: '#faf9fa',
+    color: '#fff',
     marginTop: 6,
+    fontVariant: ['tabular-nums'],
   },
   heroBottom: {
-    marginTop: 19,
-    paddingTop: 12,
-    borderTopWidth: 1,
-    borderColor: '#514b5c',
+    marginTop: 22,
+    paddingTop: 16,
+    borderTopWidth: S.hairlineWidth,
+    borderColor: '#4d7567',
     flexDirection: 'row',
-    gap: 19,
+    gap: 22,
     alignItems: 'center',
   },
-  heroValue: { fontSize: 15, fontWeight: '700', color: 'white', marginTop: 2 },
-  rule: { width: 1, height: 24, backgroundColor: '#514b5c' },
-  actions: { flexDirection: 'row', gap: 9 },
+  heroValue: { fontSize: 16, fontWeight: '700', color: '#fff', marginTop: 2 },
+  heroGain: { color: mint },
+  heroLoss: { color: rose },
+  rule: { width: S.hairlineWidth, height: 30, backgroundColor: '#4d7567' },
+  // Actions
+  actions: { flexDirection: 'row', gap: 10 },
   quick: {
     flex: 1,
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 13,
-    gap: 6,
-    borderRadius: 16,
+    paddingVertical: 16,
+    gap: 9,
+    borderRadius: 20,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: line,
   },
-  bold: { color: ink, fontSize: 14, fontWeight: '600' },
+  quickIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#e2f1e9',
+  },
+  pressed: { opacity: 0.75 },
+  disabled: { opacity: 0.55 },
+  primary: {
+    minHeight: 54,
+    paddingHorizontal: 16,
+    borderRadius: 16,
+    backgroundColor: accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 4,
+  },
+  primaryText: { fontWeight: '700', fontSize: 16, color: '#fff' },
+  // Cards and lists
   card: {
     backgroundColor: '#fff',
-    borderColor: '#e5e2e8',
+    borderColor: line,
     borderWidth: 1,
-    borderRadius: 20,
-    padding: 17,
-    gap: 8,
+    borderRadius: 22,
+    padding: 18,
+    gap: 12,
   },
   between: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 5,
+    gap: 8,
   },
-  segment: {
-    flexDirection: 'row',
-    backgroundColor: '#f2f0f4',
-    padding: 3,
-    borderRadius: 10,
-  },
-  range: { paddingHorizontal: 9, paddingVertical: 5, borderRadius: 7 },
-  selected: { backgroundColor: '#e1d6f6' },
   figure: {
     color: ink,
-    fontSize: 28,
-    letterSpacing: -1,
+    fontSize: 27,
+    letterSpacing: -0.8,
     fontWeight: '700',
-    marginBottom: -6,
+    fontVariant: ['tabular-nums'],
   },
-  small: { color: muted, fontSize: 12 },
-  section: { color: ink, fontSize: 20, fontWeight: '700', letterSpacing: -0.6 },
-  link: { color: purple, fontWeight: '600', fontSize: 13, paddingVertical: 5 },
   list: {
-    paddingHorizontal: 14,
+    paddingHorizontal: 16,
     backgroundColor: '#fff',
-    borderRadius: 18,
+    borderRadius: 22,
     borderWidth: 1,
-    borderColor: '#e5e2e8',
-    paddingVertical: 4,
+    borderColor: line,
+    overflow: 'hidden',
   },
   row: {
     flexDirection: 'row',
-    gap: 11,
+    gap: 12,
     alignItems: 'center',
-    paddingVertical: 11,
+    paddingVertical: 14,
+    marginTop: -S.hairlineWidth,
+    borderTopWidth: S.hairlineWidth,
+    borderColor: line,
   },
   iconBox: {
-    height: 38,
-    width: 38,
-    borderRadius: 13,
+    height: 42,
+    width: 42,
+    borderRadius: 21,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#eef1f0',
+  },
+  deposit: { backgroundColor: '#e2f1e9' },
+  withdraw: { backgroundColor: '#fbeee3' },
+  trade: { backgroundColor: '#e6eef8' },
+  grow: { flex: 1, gap: 4 },
+  meta: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+    backgroundColor: '#eef1f0',
+  },
+  pillPending: { backgroundColor: '#fdf0d3' },
+  pillApproved: { backgroundColor: '#e2f1e9' },
+  declined: { color: muted, textDecorationLine: 'line-through' },
+  candleArea: { flexDirection: 'row', gap: 8 },
+  axis: { justifyContent: 'space-between', paddingVertical: 1 },
+  axisText: { color: muted, fontSize: 11, fontVariant: ['tabular-nums'] },
+  ohlc: { flexDirection: 'row', justifyContent: 'space-between' },
+  simulated: {
+    flexDirection: 'row',
+    alignSelf: 'flex-start',
+    backgroundColor: '#fdf0d3',
+    borderRadius: 10,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+  },
+  simulatedText: { color: '#6b4a00', fontSize: 11.5, fontWeight: '700' },
+  pillDeclined: { backgroundColor: '#fde3e1' },
+  pillText: {
+    color: '#42504a',
+    fontSize: 11,
+    fontWeight: '600',
+    textTransform: 'capitalize',
+  },
+  empty: { alignItems: 'center', gap: 10, paddingVertical: 28 },
+  emptyIcon: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#e2f1e9',
+  },
+  // Choices
+  segment: {
+    flexDirection: 'row',
+    backgroundColor: '#eef1f0',
+    padding: 3,
+    borderRadius: 11,
+  },
+  range: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8 },
+  selected: { backgroundColor: '#fff' },
+  segmentWide: {
+    flexDirection: 'row',
+    backgroundColor: '#e9edeb',
+    padding: 4,
+    borderRadius: 14,
+  },
+  segmentItem: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 9,
+    borderRadius: 11,
+  },
+  segmentActive: { backgroundColor: '#fff' },
+  segmentText: { color: muted, fontSize: 14, fontWeight: '600' },
+  segmentTextActive: { color: ink },
+  filters: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  chip: {
+    paddingVertical: 9,
+    paddingHorizontal: 15,
+    borderRadius: 20,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: line,
+  },
+  activeChip: { backgroundColor: '#e2f1e9', borderColor: accent },
+  totalCard: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 14,
+    backgroundColor: '#fff',
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: line,
+  },
+  totalIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  grow: { flex: 1, gap: 3 },
+  totalValue: {
+    color: ink,
+    fontSize: 16,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  filterBar: { flexDirection: 'row', gap: 6 },
+  filterItem: {
+    flexGrow: 1,
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 6,
+    borderRadius: 14,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: line,
+  },
+  filterActive: { backgroundColor: accent, borderColor: accent },
+  filterText: { color: muted, fontSize: 13, fontWeight: '600' },
+  filterTextActive: { color: '#fff' },
+  group: { gap: 8 },
+  groupLabel: {
+    color: muted,
+    fontSize: 13,
+    fontWeight: '600',
+    paddingHorizontal: 4,
+  },
+  presets: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  preset: {
+    flexGrow: 1,
+    flexBasis: '45%',
+    alignItems: 'center',
+    paddingVertical: 18,
+    borderRadius: 16,
+    backgroundColor: '#fff',
+    borderWidth: 1.5,
+    borderColor: line,
+  },
+  presetText: { color: ink, fontSize: 16, fontWeight: '700' },
+  // Inputs
+  field: { gap: 7 },
+  fieldLabel: { color: ink, fontSize: 13.5, fontWeight: '600' },
+  inputBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    backgroundColor: '#fff',
+    borderWidth: 1.5,
+    borderColor: '#dce2df',
+    borderRadius: 15,
+  },
+  inputFocused: { borderColor: accent },
+  fieldInput: {
+    flex: 1,
+    minHeight: 52,
+    paddingVertical: 0,
+    color: ink,
+    fontSize: 16,
+  },
+  amountInput: { fontSize: 26, fontWeight: '700', minHeight: 64 },
+  input: {
+    backgroundColor: '#f8faf9',
+    borderWidth: 1,
+    borderColor: '#dce2df',
+    borderRadius: 14,
+    paddingHorizontal: 15,
+    minHeight: 50,
+    color: ink,
+    fontSize: 16,
+  },
+  // Navigation
   nav: {
-    paddingVertical: 6,
-    borderTopWidth: 1,
-    borderColor: '#e6e2e8',
+    paddingTop: 8,
+    paddingBottom: 6,
+    borderTopWidth: S.hairlineWidth,
+    borderColor: line,
     backgroundColor: '#fff',
     flexDirection: 'row',
   },
-  navItem: { alignItems: 'center', flex: 1, gap: 2 },
-  navIcon: { borderRadius: 12, paddingHorizontal: 14, paddingVertical: 4 },
-  activeChip: { backgroundColor: '#e5d9f7' },
-  body: { fontSize: 14, lineHeight: 21, color: muted },
-  primary: {
-    paddingVertical: 15,
-    paddingHorizontal: 12,
-    borderRadius: 14,
-    backgroundColor: ink,
-    alignItems: 'center',
-    marginTop: 9,
+  navItem: { alignItems: 'center', flex: 1, gap: 3 },
+  navIcon: {
+    borderRadius: 16,
+    overflow: 'hidden',
+    paddingHorizontal: 18,
+    paddingVertical: 5,
   },
-  primaryText: { fontWeight: '700', fontSize: 15, color: 'white' },
-  darkCard: { backgroundColor: ink, padding: 22, borderRadius: 20, gap: 5 },
-  filters: { flexDirection: 'row', gap: 7, flexWrap: 'wrap' },
-  chip: {
-    paddingVertical: 9,
-    paddingHorizontal: 13,
-    borderRadius: 12,
-    backgroundColor: '#eeecee',
-  },
-  input: {
-    backgroundColor: '#f5f3f5',
-    borderWidth: 1,
-    borderColor: '#ddd8e3',
-    borderRadius: 12,
-    padding: 13,
-    color: ink,
-    fontSize: 17,
-    marginVertical: 6,
-  },
-  error: { color: '#aa3742', fontSize: 13, lineHeight: 19 },
+  navActive: { backgroundColor: '#e2f1e9', borderRadius: 16 },
+  // Sheet
   overlay: {
     flex: 1,
     justifyContent: 'flex-end',
-    backgroundColor: '#1c192780',
+    backgroundColor: '#07120e80',
   },
   sheet: {
-    backgroundColor: '#faf9f7',
-    borderTopLeftRadius: 24,
-    borderTopRightRadius: 24,
-    padding: 22,
-    maxHeight: '85%',
+    backgroundColor: '#f5f7f6',
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    paddingHorizontal: 22,
+    paddingBottom: 22,
+    maxHeight: '88%',
   },
-  sheetNote: { fontSize: 14, lineHeight: 21, color: muted, marginVertical: 14 },
-  preset: {
-    paddingVertical: 12,
-    paddingHorizontal: 10,
-    borderRadius: 12,
-    backgroundColor: '#eeeaf0',
+  handle: {
+    alignSelf: 'center',
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: '#cfd7d3',
+    marginTop: 10,
+    marginBottom: 14,
   },
+  sheetNote: { fontSize: 14, lineHeight: 21, color: muted },
+  sheetContent: { gap: 16, paddingBottom: 4 },
 });

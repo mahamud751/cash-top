@@ -16,15 +16,48 @@ async function withWallet(run) {
       server.once('exit', c => reject(Error('API exit ' + c)));
     });
     const port = banner.match(/port (\d+)/)[1];
-    async function call(route, body, key = '') {
+    let token = '';
+    async function call(route, body, key = '', as = token) {
       const r = await fetch('http://127.0.0.1:' + port + route, {
         method: body ? 'POST' : 'GET',
-        headers: { 'Content-Type': 'application/json', 'x-admin-pin': key },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-pin': key,
+          ...(as ? { Authorization: `Bearer ${as}` } : {}),
+        },
         body: body && JSON.stringify(body),
       });
       return [r.status, await r.json()];
     }
-    await run(call);
+    const [status, session] = await call('/auth/register', {
+      name: 'First User',
+      email: 'first@example.com',
+      phone: '+880 1700-000000',
+      password: 'correct horse',
+    });
+    assert.equal(status, 200);
+    // Start from the original totals in this account's own wallet.
+    const opening = [
+      ['deposit', 1200000],
+      ['income', 45000],
+    ];
+    for (const [kind, amount] of opening)
+      await call(
+        '/admin/entry',
+        { userId: 1, kind, amount, note: 'Opening' },
+        'demo-test',
+      );
+    token = session.token;
+    await run(
+      (route, body, key, as) =>
+        call(
+          key && !route.includes('?') && !body ? `${route}?userId=1` : route,
+          key && body ? { userId: 1, ...body } : body,
+          key,
+          as,
+        ),
+      port,
+    );
   } finally {
     server.kill();
   }
@@ -234,4 +267,221 @@ test('admin settings, accounting and reversals work across independent currency 
       (await admin('audit'))[1].audit[0].action,
       'Transaction reversed',
     );
+  }));
+
+test('accounts isolate wallets and sessions can be ended', () =>
+  withWallet(async call => {
+    const credentials = {
+      name: ' Second   User ',
+      email: 'Second@Example.com',
+      phone: '(01700) 000-001',
+      password: 'another secret',
+    };
+    assert.equal((await call('/wallet', undefined, '', ''))[0], 401);
+    assert.equal(
+      (await call('/wallet', undefined, '', 'a'.repeat(64)))[0],
+      401,
+    );
+    assert.equal((await call('/deposit', { amount: 50000 }, '', ''))[0], 401);
+    const [, second] = await call('/auth/register', credentials);
+    assert.equal(
+      (
+        await call('/auth/register', {
+          ...credentials,
+          email: 'SECOND@example.com',
+        })
+      )[0],
+      409,
+    );
+    assert.equal(
+      (
+        await call('/auth/register', {
+          ...credentials,
+          email: 'third@example.com',
+          password: 'short',
+        })
+      )[0],
+      400,
+    );
+    for (const bad of [
+      { name: ' ' },
+      { name: 'x'.repeat(81) },
+      { name: undefined },
+      { email: 'not-an-email' },
+      { email: undefined },
+      { phone: '123' },
+      { phone: 'call me maybe' },
+      { phone: undefined },
+      { password: undefined },
+    ])
+      assert.equal(
+        (
+          await call('/auth/register', {
+            ...credentials,
+            email: 'bad@example.com',
+            ...bad,
+          })
+        )[0],
+        400,
+        JSON.stringify(bad),
+      );
+    assert.equal(
+      (await call('/wallet', undefined, '', second.token))[1].balance,
+      0,
+    );
+    const deposit = { amount: 50000, requestId: 'shared-request-001' };
+    assert.equal((await call('/deposit', deposit))[1].balance, 1295000);
+    // A user cannot reach another wallet by naming it.
+    assert.equal(
+      (await call('/deposit', { ...deposit, userId: 1 }, '', second.token))[1]
+        .balance,
+      50000,
+    );
+    const [, peek] = await call(
+      '/wallet?userId=1',
+      undefined,
+      '',
+      second.token,
+    );
+    assert.equal(peek.balance, 50000);
+    assert.equal(peek.users, undefined);
+    const [, held] = await call('/withdraw', { amount: 100 }, '', second.token);
+    const decision = { id: held.events[0].id, status: 'approved' };
+    assert.equal((await call('/admin/review', decision, 'demo-test'))[0], 400);
+    const [, reviewed] = await call(
+      '/admin/review',
+      { ...decision, userId: 2 },
+      'demo-test',
+    );
+    assert.equal(reviewed.name, 'Second User');
+    const listed = reviewed.users.find(u => u.id === 2);
+    assert.equal(listed.email, 'second@example.com');
+    assert.equal(listed.phone, '01700000001');
+    assert.equal(listed.hash, undefined);
+    assert.match(reviewed.audit[0].detail, /^User #2: /);
+    assert.equal(
+      (await call('/admin/audit?userId=99', undefined, 'demo-test'))[0],
+      400,
+    );
+    const [, again] = await call('/auth/login', credentials);
+    await call('/auth/logout', {}, '', again.token);
+    assert.equal((await call('/wallet', undefined, '', again.token))[0], 401);
+    assert.equal((await call('/wallet', undefined, '', second.token))[0], 200);
+  }));
+
+test('login and admin guesses are limited, including parallel ones', () =>
+  withWallet(async call => {
+    const login = password =>
+      call('/auth/login', { email: 'FIRST@example.com', password }, '', '');
+    assert.equal((await login('correct horse'))[0], 200);
+    const guesses = await Promise.all(
+      Array.from({ length: 15 }, () => login('wrong password')),
+    );
+    assert.equal(guesses.filter(([status]) => status === 401).length, 10);
+    assert.equal(guesses.filter(([status]) => status === 429).length, 5);
+    assert.equal((await login('correct horse'))[0], 429);
+    for (let i = 0; i < 8; i++)
+      assert.equal(
+        (await call('/admin/audit', undefined, 'demo-test'))[0],
+        200,
+      );
+    for (let i = 0; i < 5; i++)
+      assert.equal((await call('/admin/unlock', {}, 'guess'))[0], 403);
+    assert.equal((await call('/admin/unlock', {}, 'demo-test'))[0], 429);
+    let limited = 0;
+    for (let i = 0; i < 125; i++)
+      if ((await call('/wallet'))[0] === 429) limited++;
+    assert.equal(limited, 5);
+  }));
+
+test('the admin console is served and manages accounts', () =>
+  withWallet(async (call, port) => {
+    const page = await fetch(`http://127.0.0.1:${port}/console`);
+    assert.equal(page.status, 200);
+    assert.match(
+      page.headers.get('content-security-policy'),
+      /script-src 'self'/,
+    );
+    for (const file of ['app.js', 'style.css'])
+      assert.equal(
+        (await fetch(`http://127.0.0.1:${port}/console/${file}`)).status,
+        200,
+      );
+    assert.notEqual(
+      (await fetch(`http://127.0.0.1:${port}/console/..%2fserver.mjs`)).status,
+      200,
+    );
+    const key = 'demo-test';
+    const manage = (action, extra) =>
+      call('/admin/user', { userId: 2, action, ...extra }, key);
+    assert.equal((await call('/admin/overview'))[0], 403);
+    assert.equal(
+      (await call('/admin/user', { userId: 1, action: 'block' }))[0],
+      403,
+    );
+    const account = {
+      name: '<img src=x onerror=alert(1)>',
+      email: 'two@example.com',
+      phone: '01700000002',
+      password: 'original secret',
+    };
+    const login = password =>
+      call('/auth/login', { email: account.email, password }, '', '');
+    let [, session] = await call('/auth/register', account);
+    const status = async () =>
+      (await call('/wallet', undefined, '', session.token))[0];
+    await call('/deposit', { amount: 50000 }, '', session.token);
+    await call('/withdraw', { amount: 10000 }, '', session.token);
+    const view = async () =>
+      (
+        await fetch(`http://127.0.0.1:${port}/admin/overview`, {
+          headers: { 'x-admin-pin': key },
+        })
+      ).json();
+    let overview = await view();
+    assert.equal(overview.pending[0].user_id, 2);
+    const listed = overview.users.find(u => u.id === 2);
+    assert.equal(listed.wallets.BDT.balance, 40000);
+    assert.equal(listed.hash ?? listed.salt, undefined);
+    assert.equal((await manage('block'))[0], 200);
+    assert.equal(await status(), 401);
+    assert.equal((await login(account.password))[0], 403);
+    assert.equal((await manage('unblock'))[0], 200);
+    [, session] = await login(account.password);
+    assert.equal(await status(), 200);
+    assert.equal((await manage('signout'))[0], 200);
+    assert.equal(await status(), 401);
+    assert.equal((await manage('password', { password: 'short' }))[0], 400);
+    assert.equal(
+      (await manage('password', { password: 'replaced secret' }))[0],
+      200,
+    );
+    assert.equal((await login(account.password))[0], 401);
+    [, session] = await login('replaced secret');
+    assert.equal(
+      (await manage('update', { ...account, email: 'first@example.com' }))[0],
+      409,
+    );
+    assert.equal(
+      (await manage('update', { ...account, name: 'Renamed' }))[0],
+      200,
+    );
+    assert.equal((await manage('nonsense'))[0], 400);
+    assert.equal(
+      (await call('/admin/user', { userId: 0, action: 'block' }, key))[0],
+      400,
+    );
+    assert.equal((await manage('delete'))[0], 200);
+    assert.equal(await status(), 401);
+    assert.equal((await login('replaced secret'))[0], 401);
+    assert.equal((await manage('unblock'))[0], 400);
+    overview = await view();
+    assert.ok(!JSON.stringify(overview).includes('two@example.com'));
+    assert.ok(!JSON.stringify(overview).includes('Renamed'));
+    assert.equal(
+      overview.users.find(u => u.id === 2).wallets.BDT.balance,
+      40000,
+    );
+    assert.equal(overview.audit[0].action, 'User deleted');
+    assert.ok(!JSON.stringify(overview.audit).includes('secret'));
   }));

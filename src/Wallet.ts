@@ -40,6 +40,15 @@ export type Wallet = {
   reserved?: number;
   currency?: Currency;
   settings?: Settings;
+  userId?: number;
+  name?: string;
+  users?: {
+    id: number;
+    name: string;
+    email?: string;
+    phone?: string;
+    pending: number;
+  }[];
   audit?: {
     id: number;
     time: number;
@@ -48,6 +57,7 @@ export type Wallet = {
     detail: string;
   }[];
 };
+export type Session = { token: string; email: string };
 export const defaultSettings: Settings = {
   name: 'Cash',
   currency: 'BDT',

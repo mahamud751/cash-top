@@ -7,8 +7,10 @@ import Svg, {
   G,
   LinearGradient,
   Path,
+  Rect,
   Stop,
 } from 'react-native-svg';
+import type { Candle } from './Candles';
 
 const paths = {
   home: 'M3 10 12 3l9 7v10h-6v-6H9v6H3z',
@@ -28,7 +30,7 @@ export type IconName = keyof typeof paths;
 export function Icon({
   name,
   size = 22,
-  color = '#202229',
+  color = '#10201b',
 }: {
   name: IconName;
   size?: number;
@@ -49,9 +51,9 @@ export function Icon({
 }
 export function Mark() {
   return (
-    <Svg width={34} height={34} viewBox="0 0 40 40">
-      <Path fill="#282731" d="M15 4h17l-6 8h-9l-7 8 7 8h15l-6 8H13L1 21z" />
-      <Path fill="#9882ef" d="M21 15h16l-7 9H14z" />
+    <Svg width={30} height={30} viewBox="0 0 40 40">
+      <Path fill="#10201b" d="M15 4h17l-6 8h-9l-7 8 7 8h15l-6 8H13L1 21z" />
+      <Path fill="#1f9d74" d="M21 15h16l-7 9H14z" />
     </Svg>
   );
 }
@@ -71,7 +73,7 @@ export function Orbit() {
               rotation={i * 9}
               origin={`${90 + 39 * Math.cos(a)},${82 + 18 * Math.sin(a)}`}
               fill="none"
-              stroke={i % 5 === 0 ? '#ddceff' : '#a99ade'}
+              stroke={i % 5 === 0 ? '#c9f3dd' : '#6fbf9b'}
               strokeWidth={1.2}
             />
           );
@@ -107,15 +109,15 @@ export function Chart({
       >
         <Defs>
           <LinearGradient id="shade" x1="0" y1="0" x2="0" y2="1">
-            <Stop offset="0" stopColor="#af97f7" stopOpacity={0.42} />
-            <Stop offset="1" stopColor="#af97f7" stopOpacity={0.03} />
+            <Stop offset="0" stopColor="#1f9d74" stopOpacity={0.22} />
+            <Stop offset="1" stopColor="#1f9d74" stopOpacity={0.02} />
           </LinearGradient>
         </Defs>
         {[14, 43, 73].map(y => (
           <Path
             key={y}
             d={`M0 ${y}h300`}
-            stroke="#e4e1ec"
+            stroke="#e6eae8"
             strokeDasharray="3 4"
           />
         ))}
@@ -123,11 +125,11 @@ export function Chart({
         <Path
           d={line}
           fill="none"
-          stroke="#8964db"
+          stroke="#0f6b4f"
           strokeWidth={2.5}
           strokeLinejoin="round"
         />
-        <Circle cx={last[0]} cy={last[1]} r={3} fill="#7350c1" />
+        <Circle cx={last[0]} cy={last[1]} r={3} fill="#0f6b4f" />
       </Svg>
       <View style={styles.labels}>
         {labels.map((l, i) => (
@@ -140,7 +142,70 @@ export function Chart({
   );
 }
 
+export function CandleChart({
+  candles,
+  selected,
+}: {
+  candles: Candle[];
+  selected: number | null;
+}) {
+  const high = Math.max(...candles.map(c => c.high));
+  const low = Math.min(...candles.map(c => c.low));
+  const y = (price: number) =>
+    8 + (164 * (high - price)) / Math.max(high - low, 0.01);
+  const slot = 300 / candles.length;
+  return (
+    <Svg
+      width="100%"
+      height={200}
+      viewBox="0 0 300 180"
+      preserveAspectRatio="none"
+    >
+      {[8, 49, 90, 131, 172].map(line => (
+        <Path key={line} d={`M0 ${line}h300`} stroke="#eef1f0" />
+      ))}
+      {selected !== null && (
+        <Rect
+          x={selected * slot}
+          y={0}
+          width={slot}
+          height={180}
+          fill="#e2f1e9"
+        />
+      )}
+      {candles.map((c, i) => {
+        const color = c.close >= c.open ? '#15916a' : '#cf4b45';
+        const x = (i + 0.5) * slot;
+        return (
+          <G key={c.time}>
+            <Path
+              d={`M${x} ${y(c.high)}V${y(c.low)}`}
+              stroke={color}
+              strokeWidth={1}
+            />
+            <Rect
+              x={x - slot * 0.32}
+              y={y(Math.max(c.open, c.close))}
+              width={slot * 0.64}
+              height={Math.max(1.2, Math.abs(y(c.open) - y(c.close)))}
+              rx={0.8}
+              fill={color}
+            />
+          </G>
+        );
+      })}
+      <Path
+        d={`M0 ${y(candles[candles.length - 1].close)}h300`}
+        stroke="#10201b"
+        strokeOpacity={0.45}
+        strokeDasharray="3 3"
+        strokeWidth={0.8}
+      />
+    </Svg>
+  );
+}
+
 const styles = StyleSheet.create({
   labels: { flexDirection: 'row', justifyContent: 'space-between' },
-  label: { fontSize: 11, color: '#706d79' },
+  label: { fontSize: 11, color: '#66736e' },
 });

@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { timingSafeEqual, randomBytes } from 'node:crypto';
 import {
@@ -10,6 +11,12 @@ import {
   totals,
   validateSettings,
 } from './accounting.mjs';
+import {
+  clientAddress,
+  createAuth,
+  createLimiter,
+  HttpError,
+} from './auth.mjs';
 
 const db = new DatabaseSync(process.env.CASH_DB || 'server/cash.sqlite');
 const pin = process.env.CASH_ADMIN_PIN || randomBytes(6).toString('hex');
@@ -21,6 +28,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS events (
 db.exec(
   'CREATE TABLE IF NOT EXISTS receipts (token TEXT PRIMARY KEY, payload TEXT NOT NULL)',
 );
+const take = createLimiter();
+const auth = createAuth(db, take);
 const columns = db
   .prepare('PRAGMA table_info(events)')
   .all()
@@ -29,6 +38,7 @@ const eventColumns = {
   currency: "TEXT NOT NULL DEFAULT 'BDT'",
   note: "TEXT NOT NULL DEFAULT ''",
   reverses: 'INTEGER REFERENCES events(id)',
+  user_id: 'INTEGER NOT NULL DEFAULT 0',
 };
 for (const [name, definition] of Object.entries(eventColumns)) {
   if (!columns.includes(name))
@@ -36,6 +46,7 @@ for (const [name, definition] of Object.entries(eventColumns)) {
 }
 db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS events_reverses ON events(reverses);
   CREATE INDEX IF NOT EXISTS events_currency ON events(currency, id);
+  CREATE INDEX IF NOT EXISTS events_user ON events(user_id, currency, id);
   CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, data TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS admin_audit (
     id INTEGER PRIMARY KEY, time INTEGER NOT NULL, action TEXT NOT NULL,
@@ -72,21 +83,39 @@ if (!db.prepare('SELECT id FROM config').get()) {
   db.exec('COMMIT');
 }
 const insertEvent =
-  db.prepare(`INSERT INTO events(kind,amount,stake,rate,status,time,currency,note,reverses)
-  VALUES(?,?,?,?,?,?,?,?,?)`);
+  db.prepare(`INSERT INTO events(kind,amount,stake,rate,status,time,currency,note,reverses,user_id)
+  VALUES(?,?,?,?,?,?,?,?,?,?)`);
 const readEvents = db.prepare(
-  'SELECT * FROM events WHERE currency=? ORDER BY id DESC',
+  'SELECT * FROM events WHERE user_id=? AND currency=? ORDER BY id DESC',
 );
 const addAudit = db.prepare(
   'INSERT INTO admin_audit(time,action,currency,detail) VALUES(?,?,?,?)',
 );
 const readAudit = db.prepare('SELECT * FROM admin_audit ORDER BY id DESC');
 
-function state(currency) {
-  const events = readEvents.all(currency);
+// User 0 holds the wallet that existed before accounts were added.
+const originalWallet = { id: 0, name: 'Original demo wallet' };
+const readUsers = db.prepare(`SELECT users.id, name, email, phone,
+  (SELECT COUNT(*) FROM events WHERE user_id=users.id
+    AND kind='withdraw' AND status='pending') AS pending
+  FROM users ORDER BY name COLLATE NOCASE, users.id`);
+
+function targetUser(id) {
+  if (id === 0) return originalWallet;
+  const user =
+    Number.isSafeInteger(id) &&
+    db.prepare('SELECT id, name FROM users WHERE id=?').get(id);
+  requireValue(user, 'Unknown user');
+  return user;
+}
+
+function state(currency, user) {
+  const events = readEvents.all(user.id, currency);
   return {
     ...totals(events),
     currency,
+    userId: user.id,
+    name: user.name,
     events,
     settings: JSON.parse(
       db.prepare('SELECT data FROM settings WHERE id=1').get().data,
@@ -96,11 +125,82 @@ function state(currency) {
 }
 
 function walletResponse(wallet, admin) {
-  if (admin) return { ...wallet, audit: readAudit.all() };
+  if (admin) {
+    const { pending } = db
+      .prepare(
+        "SELECT COUNT(*) AS pending FROM events WHERE user_id=0 AND kind='withdraw' AND status='pending'",
+      )
+      .get();
+    return {
+      ...wallet,
+      audit: readAudit.all(),
+      users: [{ ...originalWallet, pending }, ...readUsers.all()],
+    };
+  }
   return {
     ...wallet,
     events: wallet.events.map(({ note, ...entry }) => entry),
   };
+}
+
+const readAllEvents = db.prepare(
+  'SELECT user_id, currency, kind, amount, status FROM events',
+);
+const readPending = db.prepare(`SELECT id, user_id, currency, amount, time
+  FROM events WHERE kind='withdraw' AND status='pending' ORDER BY id`);
+function overview() {
+  const users = [
+    { ...originalWallet, email: '', phone: '', blocked: 0, deleted: 0 },
+    ...db
+      .prepare(
+        'SELECT id, name, email, phone, time, blocked, deleted FROM users ORDER BY id DESC',
+      )
+      .all(),
+  ];
+  const groups = new Map();
+  for (const event of readAllEvents.all()) {
+    const group = `${event.user_id}:${event.currency}`;
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(event);
+  }
+  return {
+    users: users.map(user => ({
+      ...user,
+      wallets: Object.fromEntries(
+        currencies.map(code => [
+          code,
+          totals(groups.get(`${user.id}:${code}`) ?? []),
+        ]),
+      ),
+    })),
+    pending: readPending.all(),
+    audit: readAudit.all(),
+    settings: JSON.parse(
+      db.prepare('SELECT data FROM settings WHERE id=1').get().data,
+    ),
+    rate: db.prepare('SELECT rate FROM config WHERE id=1').get().rate,
+  };
+}
+
+const consoleFile = (name, type) => ({
+  type,
+  body: readFileSync(new URL(`./console/${name}`, import.meta.url)),
+});
+const consoleFiles = {
+  '/console': consoleFile('index.html', 'text/html; charset=utf-8'),
+  '/console/app.js': consoleFile('app.js', 'text/javascript; charset=utf-8'),
+  '/console/style.css': consoleFile('style.css', 'text/css; charset=utf-8'),
+};
+function sendConsole(res, file) {
+  res.writeHead(200, {
+    'Content-Type': file.type,
+    'Cache-Control': 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Content-Security-Policy':
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+  });
+  res.end(file.body);
 }
 
 function respond(res, status, data) {
@@ -114,9 +214,18 @@ function respond(res, status, data) {
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
-    const route = url.pathname;
+    const route = url.pathname === '/console/' ? '/console' : url.pathname;
+    const file = req.method === 'GET' && consoleFiles[route];
+    if (file) return sendConsole(res, file);
     const admin = route.startsWith('/admin/');
+    const address = clientAddress(req);
+    const sessionUser = admin ? undefined : auth.user(req);
+    if (sessionUser) take('user:' + sessionUser.id, 120, 60000);
+    else if (!admin) take('ip:' + address, 300, 60000);
     if (admin) {
+      const refund = req.headers['x-admin-pin']
+        ? take('admin:' + address, 5, 15 * 60000)
+        : () => {};
       const actual = Buffer.from(String(req.headers['x-admin-pin'] || ''));
       const expected = Buffer.from(pin);
       if (
@@ -125,6 +234,7 @@ const server = http.createServer(async (req, res) => {
       ) {
         return respond(res, 403, { error: 'Incorrect admin key' });
       }
+      refund();
     }
 
     let body = '';
@@ -133,20 +243,42 @@ const server = http.createServer(async (req, res) => {
       requireValue(body.length < 8192, 'Request too large');
     }
     const data = JSON.parse(body || '{}');
+    if (route.startsWith('/auth/')) {
+      requireValue(req.method === 'POST', 'Unknown request');
+      if (route === '/auth/logout') return respond(res, 200, auth.logout(req));
+      requireValue(
+        route === '/auth/login' || route === '/auth/register',
+        'Unknown request',
+      );
+      return respond(res, 200, await auth.enter(route, data, address));
+    }
+    if (!admin && !sessionUser) throw new HttpError(401, 'Please sign in');
+    const user = admin
+      ? targetUser(Number(data.userId ?? url.searchParams.get('userId') ?? 0))
+      : sessionUser;
     const currency = data.currency ?? url.searchParams.get('currency') ?? 'BDT';
     requireValue(currencies.includes(currency), 'Choose a supported currency');
+    if (route === '/admin/overview' && req.method === 'GET')
+      return respond(res, 200, overview());
     if (req.method === 'GET') {
       requireValue(
         route === '/wallet' || route === '/admin/audit',
         'Unknown request',
       );
-      return respond(res, 200, walletResponse(state(currency), admin));
+      return respond(res, 200, walletResponse(state(currency, user), admin));
     }
     requireValue(req.method === 'POST', 'Unknown request');
     if (route === '/admin/unlock')
-      return respond(res, 200, walletResponse(state(currency), true));
+      return respond(res, 200, walletResponse(state(currency, user), true));
 
-    const token = data.requestId;
+    if (route === '/admin/user') {
+      await auth.manage(user, data, label =>
+        addAudit.run(Date.now(), label, currency, `User #${user.id}`),
+      );
+      return respond(res, 200, { ok: true });
+    }
+
+    const requestId = data.requestId;
     const payload = JSON.stringify([
       route,
       currency,
@@ -160,9 +292,11 @@ const server = http.createServer(async (req, res) => {
       data.previousSettings,
     ]);
     db.exec('BEGIN IMMEDIATE');
-    if (token !== undefined) {
+    // Request identifiers are scoped to each user.
+    const token = user.id === 0 ? requestId : `${user.id}:${requestId}`;
+    if (requestId !== undefined) {
       requireValue(
-        typeof token === 'string' && /^[a-z0-9-]{10,80}$/.test(token),
+        typeof requestId === 'string' && /^[a-z0-9-]{10,80}$/.test(requestId),
         'Invalid request identifier',
       );
       const receipt = db
@@ -178,10 +312,10 @@ const server = http.createServer(async (req, res) => {
           'Request identifier already used',
         );
         db.exec('COMMIT');
-        return respond(res, 200, walletResponse(state(currency), admin));
+        return respond(res, 200, walletResponse(state(currency, user), admin));
       }
     }
-    const s = state(currency);
+    const s = state(currency, user);
     const amount = data.amount;
     const time = Date.now();
     const note = typeof data.note === 'string' ? data.note.trim() : '';
@@ -196,9 +330,17 @@ const server = http.createServer(async (req, res) => {
         currency,
         options.note ?? '',
         options.reverses ?? null,
+        user.id,
       );
     const audit = (action, detail) =>
-      addAudit.run(time, action, currency, detail);
+      addAudit.run(
+        time,
+        action,
+        currency,
+        ['/admin/rate', '/admin/settings'].includes(route)
+          ? detail
+          : `User #${user.id}: ${detail}`,
+      );
     if (actions.includes(route.slice(1))) {
       requireValue(
         s.settings.features[route.slice(1)],
@@ -268,9 +410,9 @@ const server = http.createServer(async (req, res) => {
       requireValue(Number.isSafeInteger(data.id), 'Invalid transaction');
       const changed = db
         .prepare(
-          "UPDATE events SET status=? WHERE id=? AND currency=? AND kind='withdraw' AND status='pending'",
+          "UPDATE events SET status=? WHERE id=? AND user_id=? AND currency=? AND kind='withdraw' AND status='pending'",
         )
-        .run(data.status, data.id, currency).changes;
+        .run(data.status, data.id, user.id, currency).changes;
       requireValue(changed === 1, 'Request already reviewed or unavailable');
       audit('Withdrawal ' + data.status, `Transaction #${data.id}`);
     } else if (route === '/admin/entry' || route === '/admin/reverse') {
@@ -314,18 +456,18 @@ const server = http.createServer(async (req, res) => {
       }
     } else throw Error('Unknown action');
 
-    const next = state(currency);
+    const next = state(currency, user);
     requireValue(
       next.balance >= 0,
       'This change would make the wallet balance negative',
     );
-    if (token)
+    if (requestId !== undefined)
       db.prepare('INSERT INTO receipts VALUES(?,?)').run(token, payload);
     db.exec('COMMIT');
     respond(res, 200, walletResponse(next, admin));
   } catch (e) {
     if (db.isTransaction) db.exec('ROLLBACK');
-    respond(res, 400, { error: e.message });
+    respond(res, e.status ?? 400, { error: e.message });
   }
 });
 server.listen(port, '127.0.0.1', () =>

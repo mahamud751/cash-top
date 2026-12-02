@@ -1,7 +1,8 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { AppState, Text } from 'react-native';
+import { AppState, Text, TextInput } from 'react-native';
 import App from '../App';
+import { simulatedCandles, timeframes } from '../src/Candles';
 import { defaultSettings } from '../src/Wallet';
 
 jest.mock('react-native-safe-area-context', () => ({
@@ -10,17 +11,57 @@ jest.mock('react-native-safe-area-context', () => ({
 }));
 
 jest.mock('../src/Visuals', () => ({
+  CandleChart: () => null,
   Chart: () => null,
   Icon: () => null,
   Mark: () => null,
   Orbit: () => null,
 }));
 
+jest.setTimeout(60000);
+
+const mockStore: { saved: { username: string; password: string } | false } = {
+  saved: false,
+};
+jest.mock('react-native-keychain', () => ({
+  ACCESSIBLE: {},
+  STORAGE_TYPE: {},
+  getGenericPassword: jest.fn(async () => mockStore.saved),
+  setGenericPassword: jest.fn(async (username: string, password: string) => {
+    mockStore.saved = { username, password };
+    return { service: '', storage: '' };
+  }),
+  resetGenericPassword: jest.fn(async () => {
+    mockStore.saved = false;
+    return true;
+  }),
+}));
+beforeEach(() => {
+  mockStore.saved = false;
+});
+
+async function signIn(app: Renderer.ReactTestRenderer) {
+  const [email, password] = app.root.findAllByType(TextInput);
+  await act(async () => {
+    email.props.onChangeText('demo@example.com');
+    password.props.onChangeText('long password');
+  });
+  let button = app.root
+    .findAllByType(Text)
+    .find(node => node.props.children === 'Continue')!.parent;
+  while (button && !button.props.onPress) button = button.parent;
+  await act(async () => {
+    button!.props.onPress();
+  });
+}
+
 test('shows the wallet totals and opens the preset deposit form', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = jest.fn().mockResolvedValue({
     ok: true,
     json: async () => ({
+      token: 'session-token',
+      email: 'demo@example.com',
       balance: 1245000,
       profit: 45000,
       deposit: 1200000,
@@ -33,6 +74,7 @@ test('shows the wallet totals and opens the preset deposit form', async () => {
     await act(async () => {
       app = Renderer.create(<App />);
     });
+    await signIn(app);
     expect(app.root.findAllByType(Text).map(n => n.props.children)).toContain(
       '৳12,450.00',
     );
@@ -45,7 +87,7 @@ test('shows the wallet totals and opens the preset deposit form', async () => {
       button!.props.onPress();
     });
     expect(app.root.findAllByType(Text).map(n => n.props.children)).toContain(
-      'bKash deposit',
+      'Demo bKash deposit',
     );
   } finally {
     await act(async () => {
@@ -64,6 +106,8 @@ test('refreshes shared settings in the foreground and switches currency ledgers'
   globalThis.fetch = jest.fn().mockImplementation(async (url: string) => ({
     ok: true,
     json: async () => {
+      if (url.endsWith('/auth/login'))
+        return { token: 'session-token', email: 'demo@example.com' };
       const currency = new URL(url).searchParams.get('currency');
       const bdt = currency === 'BDT';
       return {
@@ -85,6 +129,7 @@ test('refreshes shared settings in the foreground and switches currency ledgers'
     await act(async () => {
       app = Renderer.create(<App />);
     });
+    await signIn(app);
     expect(labels()).toContain('৳12,450.00');
     settings.name = 'Cash Ledger';
     tradeProfit = 50000;
@@ -108,6 +153,259 @@ test('refreshes shared settings in the foreground and switches currency ledgers'
     });
     jest.useRealTimers();
     AppState.currentState = originalState;
+    globalThis.fetch = original;
+  }
+});
+
+test.each(['sign out', 'expiry'])(
+  'restores a saved session and removes it on %s',
+  async ending => {
+    const original = globalThis.fetch;
+    const token = 'a'.repeat(64);
+    mockStore.saved = { username: 'demo@example.com', password: token };
+    const ok = ending === 'sign out';
+    const fetchMock = jest.fn().mockImplementation(async () => ({
+      ok,
+      status: ok ? 200 : 401,
+      json: async () =>
+        ok
+          ? { balance: 100, profit: 0, deposit: 100, rate: 0, events: [] }
+          : { error: 'Please sign in' },
+    }));
+    globalThis.fetch = fetchMock;
+    let app!: Renderer.ReactTestRenderer;
+    try {
+      await act(async () => {
+        app = Renderer.create(<App />);
+      });
+      const find = (label: string) =>
+        app.root.findAllByType(Text).find(n => n.props.children === label);
+      expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe(
+        `Bearer ${token}`,
+      );
+      if (ok) {
+        let button = find('Sign out')!.parent;
+        while (button && !button.props.onPress) button = button.parent;
+        await act(async () => {
+          button!.props.onPress();
+        });
+      }
+      expect(find('Continue')).toBeTruthy();
+      expect(mockStore.saved).toBe(false);
+    } finally {
+      await act(async () => {
+        app?.unmount();
+      });
+      globalThis.fetch = original;
+    }
+  },
+);
+
+test('signing in saves the session token but not the password', async () => {
+  const original = globalThis.fetch;
+  const token = 'b'.repeat(64);
+  globalThis.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      token,
+      email: 'demo@example.com',
+      balance: 0,
+      profit: 0,
+      deposit: 0,
+      rate: 0,
+      events: [],
+    }),
+  });
+  let app!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      app = Renderer.create(<App />);
+    });
+    await signIn(app);
+    expect(mockStore.saved).toEqual({
+      username: 'demo@example.com',
+      password: token,
+    });
+  } finally {
+    await act(async () => {
+      app?.unmount();
+    });
+    globalThis.fetch = original;
+  }
+});
+
+test('account creation sends name, email, phone and password', async () => {
+  const original = globalThis.fetch;
+  const fetchMock = jest.fn().mockResolvedValue({
+    ok: false,
+    status: 409,
+    json: async () => ({ error: 'Email is already registered' }),
+  });
+  globalThis.fetch = fetchMock;
+  let app!: Renderer.ReactTestRenderer;
+  const press = async (label: string) => {
+    let button = app.root
+      .findAllByType(Text)
+      .find(node => node.props.children === label)!.parent;
+    while (button && !button.props.onPress) button = button.parent;
+    await act(async () => {
+      button!.props.onPress();
+    });
+  };
+  const account = {
+    Name: 'Demo User',
+    Email: 'demo@example.com',
+    Phone: '01700000000',
+    Password: 'long password',
+  };
+  try {
+    await act(async () => {
+      app = Renderer.create(<App />);
+    });
+    const fields = () =>
+      app.root
+        .findAllByType(TextInput)
+        .map(input => input.props.accessibilityLabel);
+    expect(fields()).toEqual(['Email', 'Password']);
+    await press('New here? Create an account');
+    expect(fields()).toEqual(Object.keys(account));
+    await act(async () => {
+      for (const input of app.root.findAllByType(TextInput))
+        input.props.onChangeText(
+          account[input.props.accessibilityLabel as keyof typeof account],
+        );
+    });
+    await press('Create demo account');
+    const [url, options] = fetchMock.mock.calls[0];
+    expect(url).toMatch(/\/auth\/register$/);
+    expect(JSON.parse(options.body)).toEqual({
+      name: account.Name,
+      email: account.Email,
+      phone: account.Phone,
+      password: account.Password,
+    });
+    expect(
+      app.root.findAllByType(Text).map(node => node.props.children),
+    ).toContain('Email is already registered');
+  } finally {
+    await act(async () => {
+      app?.unmount();
+    });
+    globalThis.fetch = original;
+  }
+});
+
+test('simulated candles are valid, continuous and the same for everyone', () => {
+  const now = 1796200000000;
+  for (const { step } of timeframes) {
+    const candles = simulatedCandles(now, step);
+    expect(candles).toHaveLength(32);
+    expect(simulatedCandles(now, step)).toEqual(candles);
+    candles.forEach((c, i) => {
+      expect(c.low).toBeLessThanOrEqual(Math.min(c.open, c.close));
+      expect(c.high).toBeGreaterThanOrEqual(Math.max(c.open, c.close));
+      expect(c.low).toBeGreaterThan(0);
+      if (i) expect(c.open).toBeCloseTo(candles[i - 1].close, 6);
+    });
+    // A finished candle never changes later.
+    expect(simulatedCandles(now + step, step)[0]).toEqual(candles[1]);
+  }
+});
+
+test('the trade page labels its chart as simulated', async () => {
+  const original = globalThis.fetch;
+  mockStore.saved = { username: 'demo@example.com', password: 'c'.repeat(64) };
+  globalThis.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      balance: 100,
+      deposit: 100,
+      profit: 0,
+      rate: -500,
+      events: [],
+    }),
+  });
+  let app!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      app = Renderer.create(<App />);
+    });
+    let button = app.root
+      .findAllByType(Text)
+      .find(node => node.props.children === 'Trade')!.parent;
+    while (button && !button.props.onPress) button = button.parent;
+    await act(async () => {
+      button!.props.onPress();
+    });
+    const labels = app.root
+      .findAllByType(Text)
+      .map(node => node.props.children);
+    expect(labels).toContain('Simulated · not market data');
+    expect(labels).toContain('Place demo trade');
+  } finally {
+    await act(async () => {
+      app?.unmount();
+    });
+    globalThis.fetch = original;
+  }
+});
+
+test('activity filters group other entries and total money in and out', async () => {
+  const original = globalThis.fetch;
+  mockStore.saved = { username: 'demo@example.com', password: 'd'.repeat(64) };
+  const entry = (id: number, kind: string, amount: number, status: string) => ({
+    id,
+    kind,
+    amount,
+    status,
+    stake: kind === 'trade' ? 100000 : 0,
+    rate: kind === 'trade' ? -500 : 0,
+    time: Date.now(),
+  });
+  globalThis.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      balance: 0,
+      deposit: 0,
+      profit: 0,
+      rate: 625,
+      events: [
+        entry(5, 'withdraw', 90000, 'declined'),
+        entry(4, 'expense', 1000, 'completed'),
+        entry(3, 'income', 2000, 'completed'),
+        entry(2, 'trade', -5000, 'completed'),
+        entry(1, 'deposit', 300000, 'completed'),
+      ],
+    }),
+  });
+  let app!: Renderer.ReactTestRenderer;
+  const labels = () =>
+    app.root.findAllByType(Text).map(node => node.props.children);
+  const press = async (label: string, index = 0) => {
+    let button = app.root
+      .findAllByType(Text)
+      .filter(node => node.props.children === label)[index].parent;
+    while (button && !button.props.onPress) button = button.parent;
+    await act(async () => {
+      button!.props.onPress();
+    });
+  };
+  try {
+    await act(async () => {
+      app = Renderer.create(<App />);
+    });
+    await press('Activity');
+    expect(labels()).toContain('Today');
+    expect(labels()).toContain('৳3,020.00');
+    expect(labels()).toContain('৳60.00');
+    await press('Other');
+    expect(labels()).toContain('৳20.00');
+    expect(labels()).toContain('৳10.00');
+    expect(labels()).not.toContain('Demo trade');
+  } finally {
+    await act(async () => {
+      app?.unmount();
+    });
     globalThis.fetch = original;
   }
 });
