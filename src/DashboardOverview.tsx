@@ -174,7 +174,9 @@ export function DashboardOverview({
             ·{' '}
             {wallet.settings?.features.trade === false
               ? t('home.tradingOff')
-              : t('home.trades', { count: settled.length })}
+              : t(settled.length === 1 ? 'home.trade' : 'home.trades', {
+                  count: settled.length,
+                })}
           </Text>
         </View>
       </Pressable>

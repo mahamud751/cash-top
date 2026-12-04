@@ -142,7 +142,9 @@ const imageTypes = [
   ],
 ];
 const maxUpload = 2 * 1024 * 1024;
-function saveUpload(user, image) {
+// Stores a photo for one owner (a user id, or a negative id for a trader desk),
+// replacing that owner's previous upload, and returns its served path.
+function storeImage(owner, image, link) {
   requireValue(
     typeof image === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(image),
     'Choose a photo to upload',
@@ -156,20 +158,38 @@ function saveUpload(user, image) {
   requireValue(match, 'Use a JPEG, PNG or WebP photo');
   const [type, ext] = match;
   const id = randomBytes(16).toString('hex');
+  const url = `/media/u/${id}.${ext}`;
   db.exec('BEGIN IMMEDIATE');
-  db.prepare('DELETE FROM uploads WHERE user_id=?').run(user.id);
-  db.prepare('INSERT INTO uploads VALUES(?,?,?,?,?)').run(
-    id,
-    user.id,
-    type,
-    bytes,
-    Date.now(),
-  );
-  db.prepare(
-    'INSERT INTO wallet_photos VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET url=excluded.url',
-  ).run(user.id, `/media/u/${id}.${ext}`);
-  db.exec('COMMIT');
+  try {
+    db.prepare('DELETE FROM uploads WHERE user_id=?').run(owner);
+    db.prepare('INSERT INTO uploads VALUES(?,?,?,?,?)').run(
+      id,
+      owner,
+      type,
+      bytes,
+      Date.now(),
+    );
+    link(url);
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
 }
+function saveUpload(user, image) {
+  storeImage(user.id, image, url =>
+    db
+      .prepare(
+        'INSERT INTO wallet_photos VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET url=excluded.url',
+      )
+      .run(user.id, url),
+  );
+}
+// Trader desk photos are owned by a negative id per currency.
+const deskOwner = currency => -1 - currencies.indexOf(currency);
+const dropUnused = db.prepare(
+  "DELETE FROM uploads WHERE user_id=? AND ? NOT LIKE '/media/u/' || id || '.%'",
+);
 const readUpload = db.prepare('SELECT type, data FROM uploads WHERE id=?');
 const readPhoto = db.prepare('SELECT url FROM wallet_photos WHERE user_id=?');
 const readDesk = db.prepare(
@@ -363,7 +383,10 @@ const server = http.createServer(async (req, res) => {
 
     // Photo uploads arrive as base64, so they get a larger limit.
     const limit =
-      route === '/profile/upload' && sessionUser ? 3 * 1024 * 1024 : 8192;
+      (route === '/profile/upload' && sessionUser) ||
+      (route === '/admin/trader/upload' && admin)
+        ? 3 * 1024 * 1024
+        : 8192;
     requireValue(
       !(Number(req.headers['content-length']) >= limit),
       'Request too large',
@@ -407,9 +430,7 @@ const server = http.createServer(async (req, res) => {
         'INSERT INTO wallet_photos VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET url=excluded.url',
       ).run(user.id, photoUrl(data.photo, '/media/profile.jpg'));
       // Drop an uploaded photo once the profile no longer points at it.
-      db.prepare(
-        "DELETE FROM uploads WHERE user_id=? AND ? NOT LIKE '/media/u/' || id || '.%'",
-      ).run(user.id, readPhoto.get(user.id)?.url ?? '');
+      dropUnused.run(user.id, readPhoto.get(user.id)?.url ?? '');
       return respond(res, 200, walletResponse(state(currency, user), false));
     }
     if (route === '/profile/upload' && !admin) {
@@ -423,6 +444,15 @@ const server = http.createServer(async (req, res) => {
     if (route === '/profile/password' && !admin) {
       await auth.changePassword(req, user, data);
       return respond(res, 200, walletResponse(state(currency, user), false));
+    }
+    if (route === '/admin/trader/upload') {
+      storeImage(deskOwner(currency), data.image, url =>
+        db
+          .prepare('UPDATE desk_profiles SET photo=? WHERE currency=?')
+          .run(url, currency),
+      );
+      addAudit.run(Date.now(), 'Trader photo uploaded', currency, '');
+      return respond(res, 200, walletResponse(state(currency, user), true));
     }
     if (route === '/admin/user') {
       await auth.manage(user, data, label =>
@@ -548,6 +578,7 @@ const server = http.createServer(async (req, res) => {
         photoUrl(trader.photo, '/media/trader.jpg'),
         currency,
       );
+      dropUnused.run(deskOwner(currency), readDesk.get(currency).photo);
       audit('Trader profile updated', trader.name.trim());
     } else if (route === '/admin/settings') {
       const settings = validateSettings(data.settings);

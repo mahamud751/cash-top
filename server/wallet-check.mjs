@@ -523,6 +523,50 @@ test('dashboard photos follow the account and trader profiles follow the currenc
     assert.equal((await call('/profile/photo', { photo: '' }))[1].photo, '');
   }));
 
+test('admins upload a trader photo per currency', () =>
+  withWallet(async (call, port) => {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64',
+    ).toString('base64');
+    const upload = { image: png, currency: 'USDT' };
+    assert.equal((await call('/admin/trader/upload', upload))[0], 403);
+    const [status, wallet] = await call(
+      '/admin/trader/upload',
+      upload,
+      'demo-test',
+    );
+    assert.equal(status, 200);
+    const first = wallet.trader.photo;
+    assert.match(first, /^\/media\/u\/[a-f0-9]{32}\.png$/);
+    assert.equal((await call('/wallet?currency=USDT'))[1].trader.photo, first);
+    assert.notEqual((await call('/wallet'))[1].trader.photo, first);
+    const served = await fetch('http://127.0.0.1:' + port + first);
+    assert.equal(served.headers.get('content-type'), 'image/png');
+    assert.equal(
+      (
+        await call(
+          '/admin/trader/upload',
+          { image: Buffer.from('<svg/>').toString('base64'), currency: 'USDT' },
+          'demo-test',
+        )
+      )[0],
+      400,
+    );
+    // A new upload replaces the old one, and the old file is gone.
+    const second = (await call('/admin/trader/upload', upload, 'demo-test'))[1]
+      .trader.photo;
+    assert.notEqual(second, first);
+    assert.equal((await fetch('http://127.0.0.1:' + port + first)).status, 404);
+    // Switching back to the bundled photo removes the upload too.
+    const trader = { ...wallet.trader, photo: '/media/trader.jpg' };
+    await call('/admin/trader', { trader, currency: 'USDT' }, 'demo-test');
+    assert.equal(
+      (await fetch('http://127.0.0.1:' + port + second)).status,
+      404,
+    );
+  }));
+
 test('members manage their own profile, photo upload and password', () =>
   withWallet(async (call, port) => {
     const [, first] = await call('/wallet');

@@ -612,6 +612,28 @@ type AdminMutation = (
   success?: (wallet: Wallet) => void,
 ) => Promise<void>;
 
+const mediaUri = (url?: string) =>
+  url?.startsWith('/media/') ? api + url : url;
+
+// Opens the gallery and returns the chosen photo as base64, or nothing.
+async function choosePhoto() {
+  const result = await launchImageLibrary({
+    mediaType: 'photo',
+    maxWidth: 800,
+    maxHeight: 800,
+    quality: 0.8,
+    includeBase64: true,
+    selectionLimit: 1,
+  });
+  if (result.didCancel) return undefined;
+  const asset = result.assets?.[0];
+  if (result.errorCode || !asset?.base64) {
+    Alert.alert(t('profile.photoFailed'), t('profile.photoFailedBody'));
+    return undefined;
+  }
+  return asset.base64;
+}
+
 function TraderEditor({
   trader,
   busy,
@@ -622,27 +644,99 @@ function TraderEditor({
   mutate: AdminMutation;
 }) {
   const [draft, setDraft] = useState<Trader | null>(null);
+  const [showLink, setShowLink] = useState(false);
+  const [failed, setFailed] = useState('');
   const current = draft ?? trader;
+  const photo = mediaUri(current.photo);
   const labels = {
     name: t('admin.traderName'),
     title: t('admin.traderTitle'),
     market: t('admin.traderMarket'),
-    photo: t('admin.traderPhoto'),
   };
+
+  async function uploadPhoto() {
+    if (busy) return;
+    const image = await choosePhoto();
+    if (!image) return;
+    mutate('/admin/trader/upload', { image }, next => {
+      const uploaded = next.trader?.photo ?? '';
+      // Keep any unsaved text edits, but show the new photo.
+      setDraft(d => d && { ...d, photo: uploaded });
+      setShowLink(false);
+      Alert.alert(t('admin.traderPhotoUpdated'));
+    });
+  }
+
   return (
     <View style={s.card}>
       <Text style={s.section}>{t('admin.trader')}</Text>
-      {(Object.keys(labels) as (keyof Trader)[]).map(field => (
+      <View style={s.profileHead}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('a11y.changePhoto')}
+          disabled={busy}
+          onPress={uploadPhoto}
+          style={({ pressed }) => [s.avatarWrap, pressed && s.pressed]}
+        >
+          {photo && failed !== photo ? (
+            <Image
+              source={{ uri: photo }}
+              style={s.avatar}
+              onError={() => setFailed(photo)}
+            />
+          ) : (
+            <View style={[s.avatar, s.avatarEmpty]}>
+              <Icon name="user" color="#6b7c76" size={40} />
+            </View>
+          )}
+          <View style={s.cameraBadge}>
+            <Icon name="camera" color="#fff" size={16} />
+          </View>
+        </Pressable>
+        <View style={s.photoActions}>
+          <Pressable
+            accessibilityRole="button"
+            disabled={busy}
+            onPress={uploadPhoto}
+          >
+            <Text style={s.link}>
+              {current.photo ? t('profile.change') : t('profile.upload')}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            disabled={busy}
+            onPress={() => setShowLink(!showLink)}
+          >
+            <Text style={s.link}>
+              {showLink ? t('profile.hideLink') : t('profile.useLink')}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+      {(Object.keys(labels) as (keyof typeof labels)[]).map(field => (
         <Field
           key={field}
           label={labels[field]}
           value={current[field]}
           editable={!busy}
-          maxLength={field === 'photo' ? 2048 : 80}
-          autoCapitalize={field === 'photo' ? 'none' : 'sentences'}
+          maxLength={80}
           onChangeText={value => setDraft({ ...current, [field]: value })}
         />
       ))}
+      {showLink && (
+        <Field
+          label={t('admin.traderPhoto')}
+          value={current.photo}
+          editable={!busy}
+          maxLength={2048}
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="url"
+          placeholder="https://…"
+          onChangeText={value => setDraft({ ...current, photo: value })}
+        />
+      )}
       <Button
         label={t('admin.saveTrader')}
         busy={busy}
@@ -653,9 +747,6 @@ function TraderEditor({
     </View>
   );
 }
-
-const mediaUri = (url?: string) =>
-  url?.startsWith('/media/') ? api + url : url;
 
 function ProfileEditor({
   wallet,
@@ -694,21 +785,9 @@ function ProfileEditor({
 
   async function pickPhoto() {
     if (busy) return;
-    const result = await launchImageLibrary({
-      mediaType: 'photo',
-      maxWidth: 800,
-      maxHeight: 800,
-      quality: 0.8,
-      includeBase64: true,
-      selectionLimit: 1,
-    });
-    if (result.didCancel) return;
-    const asset = result.assets?.[0];
-    if (result.errorCode || !asset?.base64) {
-      Alert.alert(t('profile.photoFailed'), t('profile.photoFailedBody'));
-      return;
-    }
-    mutate('/profile/upload', { image: asset.base64 }, () =>
+    const image = await choosePhoto();
+    if (!image) return;
+    mutate('/profile/upload', { image }, () =>
       Alert.alert(t('profile.photoUpdated')),
     );
   }
@@ -1829,6 +1908,8 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
                         >
                           <Text style={s.bold}>
                             {(u.name || u.email) +
+                              // Names can repeat, so show the account ID too.
+                              (u.id ? ` #${digits(u.id)}` : '') +
                               (u.pending
                                 ? ' · ' +
                                   t('admin.pending', { count: u.pending })
