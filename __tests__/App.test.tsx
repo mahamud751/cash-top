@@ -11,6 +11,7 @@ jest.mock('react-native-safe-area-context', () => ({
 }));
 
 jest.mock('../src/Visuals', () => ({
+  CardGradient: () => null,
   CandleChart: () => null,
   Chart: () => null,
   Icon: () => null,
@@ -23,6 +24,9 @@ jest.setTimeout(60000);
 const mockStore: { saved: { username: string; password: string } | false } = {
   saved: false,
 };
+jest.mock('react-native-image-picker', () => ({
+  launchImageLibrary: jest.fn(async () => ({ didCancel: true })),
+}));
 jest.mock('react-native-keychain', () => ({
   ACCESSIBLE: {},
   STORAGE_TYPE: {},
@@ -55,6 +59,19 @@ async function signIn(app: Renderer.ReactTestRenderer) {
   });
 }
 
+async function chooseMenu(app: Renderer.ReactTestRenderer, label: string) {
+  await act(async () => {
+    app.root.findByProps({ accessibilityLabel: 'Open menu' }).props.onPress();
+  });
+  let item = app.root
+    .findAllByType(Text)
+    .find(n => n.props.children === label)!.parent;
+  while (item && !item.props.onPress) item = item.parent;
+  await act(async () => {
+    item!.props.onPress();
+  });
+}
+
 test('shows the wallet totals and opens the preset deposit form', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = jest.fn().mockResolvedValue({
@@ -75,6 +92,10 @@ test('shows the wallet totals and opens the preset deposit form', async () => {
       app = Renderer.create(<App />);
     });
     await signIn(app);
+    expect(
+      app.root.findAllByType(Text).map(n => n.props.children),
+    ).not.toContain('Deposit');
+    await chooseMenu(app, 'Wallet');
     expect(app.root.findAllByType(Text).map(n => n.props.children)).toContain(
       '৳12,450.00',
     );
@@ -114,7 +135,21 @@ test('refreshes shared settings in the foreground and switches currency ledgers'
         currency,
         settings: { ...settings },
         rate: 625,
-        events: [],
+        events: [
+          {
+            id: 1,
+            kind: 'income',
+            time: Date.now(),
+            status: 'completed',
+            amount: bdt ? tradeProfit : 1054321,
+          },
+        ],
+        trader: {
+          name: settings.name,
+          title: 'Analyst',
+          market: 'EUR/USD',
+          photo: '',
+        },
         balance: bdt ? 1200000 + tradeProfit : 1054321,
         deposit: bdt ? 1200000 : 1054321,
         profit: bdt ? tradeProfit : 0,
@@ -130,14 +165,19 @@ test('refreshes shared settings in the foreground and switches currency ledgers'
       app = Renderer.create(<App />);
     });
     await signIn(app);
-    expect(labels()).toContain('৳12,450.00');
+    expect(labels()).toContain('৳450');
     settings.name = 'Cash Ledger';
     tradeProfit = 50000;
     await act(async () => {
       await jest.advanceTimersByTimeAsync(4000);
     });
-    expect(labels()).toContain('Cash Ledger');
-    expect(labels()).toContain('৳12,500.00');
+    expect(labels().flat()).toContain('Cash Ledger');
+    expect(labels()).toContain('৳500');
+    await act(async () => {
+      app.root
+        .findByProps({ accessibilityLabel: 'Select currency' })
+        .props.onPress();
+    });
     let button = app.root
       .findAllByType(Text)
       .find(node => node.props.children === 'USDT')!.parent;
@@ -146,7 +186,26 @@ test('refreshes shared settings in the foreground and switches currency ledgers'
       button!.props.onPress();
     });
     expect(labels()).toContain('USDT 1.054321');
-    expect(labels()).not.toContain('৳12,500.00');
+    expect(labels()).not.toContain('৳500');
+    await act(async () => {
+      app.root
+        .findByProps({ accessibilityLabel: 'Select currency' })
+        .props.onPress();
+    });
+    let inr = app.root
+      .findAllByType(Text)
+      .find(node => node.props.children === 'INR')!.parent;
+    while (inr && !inr.props.onPress) inr = inr.parent;
+    await act(async () => {
+      inr!.props.onPress();
+    });
+    expect(labels()).toContain('₹10,543.21');
+    await act(async () => {
+      app.root
+        .findByProps({ accessibilityLabel: 'Notifications' })
+        .props.onPress();
+    });
+    expect(labels()).toContain('Other income');
   } finally {
     await act(async () => {
       app?.unmount();
@@ -184,6 +243,11 @@ test.each(['sign out', 'expiry'])(
         `Bearer ${token}`,
       );
       if (ok) {
+        await act(async () => {
+          app.root
+            .findByProps({ accessibilityLabel: 'Open menu' })
+            .props.onPress();
+        });
         let button = find('Sign out')!.parent;
         while (button && !button.props.onPress) button = button.parent;
         await act(async () => {
@@ -330,16 +394,8 @@ test('the trade page labels its chart as simulated', async () => {
     await act(async () => {
       app = Renderer.create(<App />);
     });
-    let button = app.root
-      .findAllByType(Text)
-      .find(node => node.props.children === 'Trade')!.parent;
-    while (button && !button.props.onPress) button = button.parent;
-    await act(async () => {
-      button!.props.onPress();
-    });
-    const labels = app.root
-      .findAllByType(Text)
-      .map(node => node.props.children);
+    await chooseMenu(app, 'Trading desk');
+    const labels = app.root.findAllByType(Text).map(n => n.props.children);
     expect(labels).toContain('Simulated · not market data');
     expect(labels).toContain('Place demo trade');
   } finally {
@@ -394,6 +450,9 @@ test('activity filters group other entries and total money in and out', async ()
     await act(async () => {
       app = Renderer.create(<App />);
     });
+    await act(async () => {
+      app.root.findByProps({ accessibilityLabel: 'Open menu' }).props.onPress();
+    });
     await press('Activity');
     expect(labels()).toContain('Today');
     expect(labels()).toContain('৳3,020.00');
@@ -407,5 +466,102 @@ test('activity filters group other entries and total money in and out', async ()
       app?.unmount();
     });
     globalThis.fetch = original;
+  }
+});
+
+test('the menu switches the whole app between English, Bangla and Hindi', async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = jest.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      token: 'session-token',
+      email: 'demo@example.com',
+      balance: 1245000,
+      profit: 45000,
+      deposit: 1200000,
+      rate: 625,
+      events: [],
+    }),
+  });
+  let app!: Renderer.ReactTestRenderer;
+  const labels = () =>
+    app.root.findAllByType(Text).map(node => node.props.children);
+  try {
+    await act(async () => {
+      app = Renderer.create(<App />);
+    });
+    await signIn(app);
+    const pick = async (label: string) => {
+      let item = app.root
+        .findAllByType(Text)
+        .find(node => node.props.children === label)!.parent;
+      while (item && !item.props.onPress) item = item.parent;
+      await act(async () => {
+        item!.props.onPress();
+      });
+    };
+    // The menu stays open, so all three choices can be tried in a row.
+    await chooseMenu(app, 'বাংলা');
+    expect(labels()).toContain('ড্যাশবোর্ড');
+    expect(labels()).toContain('৳০');
+    await pick('हिन्दी');
+    expect(labels()).toContain('डैशबोर्ड');
+    expect(labels()).toContain('कुल आय');
+    await pick('English');
+    expect(labels()).toContain('Dashboard');
+  } finally {
+    await act(async () => {
+      app?.unmount();
+    });
+    globalThis.fetch = original;
+  }
+});
+
+test('only admins see the Admin menu', async () => {
+  const original = globalThis.fetch;
+  let isAdmin = false;
+  globalThis.fetch = jest.fn().mockImplementation(async () => ({
+    ok: true,
+    json: async () => ({
+      token: 'session-token',
+      email: 'demo@example.com',
+      balance: 0,
+      profit: 0,
+      deposit: 0,
+      rate: 625,
+      events: [],
+      isAdmin,
+    }),
+  }));
+  const originalState = AppState.currentState;
+  AppState.currentState = 'active';
+  jest.useFakeTimers();
+  let app!: Renderer.ReactTestRenderer;
+  const menu = async () => {
+    await act(async () => {
+      app.root.findByProps({ accessibilityLabel: 'Open menu' }).props.onPress();
+    });
+    return app.root.findAllByType(Text).map(node => node.props.children);
+  };
+  try {
+    await act(async () => {
+      app = Renderer.create(<App />);
+    });
+    await signIn(app);
+    expect(await menu()).not.toContain('Admin');
+    expect(await menu()).toContain('Profile');
+    // The next background refresh picks up the newly granted access.
+    isAdmin = true;
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(4000);
+    });
+    expect(await menu()).toContain('Admin');
+  } finally {
+    await act(async () => {
+      app?.unmount();
+    });
+    globalThis.fetch = original;
+    AppState.currentState = originalState;
+    jest.useRealTimers();
   }
 });

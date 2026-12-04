@@ -758,6 +758,29 @@ async function userView(id) {
           h(
             'button',
             {
+              onclick: () =>
+                ask(
+                  user.admin
+                    ? {
+                        title: 'Remove admin access',
+                        text: 'The Admin menu is hidden from this user in the app.',
+                        action: 'Remove admin',
+                        danger: true,
+                        submit: () => manage('revoke-admin'),
+                      }
+                    : {
+                        title: 'Make admin',
+                        text: 'The user sees the Admin menu in the app. They still need the admin key to unlock it.',
+                        action: 'Make admin',
+                        submit: () => manage('grant-admin'),
+                      },
+                ),
+            },
+            user.admin ? 'Remove admin' : 'Make admin',
+          ),
+          h(
+            'button',
+            {
               class: user.blocked ? '' : 'danger',
               onclick: () =>
                 ask(
@@ -812,6 +835,7 @@ async function userView(id) {
         'div',
         { class: 'row' },
         pill(user.deleted ? 'deleted' : user.blocked ? 'blocked' : 'active'),
+        user.admin && !user.deleted ? pill('admin') : null,
         h(
           'span',
           { class: 'muted' },

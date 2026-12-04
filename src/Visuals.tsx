@@ -13,6 +13,8 @@ import Svg, {
 import type { Candle } from './Candles';
 
 const paths = {
+  menu: 'M3 3h7v9H3z M14 3h7v5h-7z M3 16h7v5H3z M14 12h7v9h-7z',
+  bell: 'M5 16c2-2 2-4 2-7a5 5 0 0 1 10 0c0 3 0 5 2 7l1 2H4z M10 21q2 2 4 0',
   home: 'M3 10 12 3l9 7v10h-6v-6H9v6H3z',
   trade:
     'M5 3v3m0 8v5M3 6h4v8H3z M12 5v5m0 7v4m-2-11h4v7h-4z M19 2v3m0 7v6m-2-13h4v7h-4z',
@@ -25,6 +27,10 @@ const paths = {
   wallet: 'M3 6h17v14H3z M3 6l14-4v4m-3 6h6v4h-6z',
   close: 'M5 5l14 14M19 5 5 19',
   eye: 'M2 12q10-14 20 0-10 14-20 0z M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  globe:
+    'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0z M3 12h18 M12 3c3 3 3 15 0 18 M12 3c-3 3-3 15 0 18',
+  user: 'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0z M4 21c1-4 4-6 8-6s7 2 8 6',
+  camera: 'M3 8h4l2-3h6l2 3h4v12H3z M16 13.5a4 4 0 1 1-8 0 4 4 0 1 1 8 0z',
 };
 export type IconName = keyof typeof paths;
 export function Icon({
@@ -209,3 +215,19 @@ const styles = StyleSheet.create({
   labels: { flexDirection: 'row', justifyContent: 'space-between' },
   label: { fontSize: 11, color: '#66736e' },
 });
+
+export function CardGradient({ from, to }: { from: string; to: string }) {
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      <Svg width="100%" height="100%">
+        <Defs>
+          <LinearGradient id="panel" x1="0%" y1="0%" x2="100%" y2="100%">
+            <Stop offset="0" stopColor={from} />
+            <Stop offset="1" stopColor={to} />
+          </LinearGradient>
+        </Defs>
+        <Rect width="100%" height="100%" fill="url(#panel)" />
+      </Svg>
+    </View>
+  );
+}

@@ -238,6 +238,10 @@ tr.link:hover td {
   background: #fde3e1;
   color: var(--red);
 }
+.pill.admin {
+  background: #e6eef8;
+  color: #17354d;
+}
 .pill.approved,
 .pill.active {
   background: var(--soft);

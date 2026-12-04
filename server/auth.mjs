@@ -97,7 +97,7 @@ export function createAuth(db, take) {
   for (const name of ['name', 'phone'])
     if (!columns.includes(name))
       db.exec(`ALTER TABLE users ADD COLUMN ${name} TEXT NOT NULL DEFAULT ''`);
-  for (const name of ['blocked', 'deleted'])
+  for (const name of ['blocked', 'deleted', 'admin'])
     if (!columns.includes(name))
       db.exec(
         `ALTER TABLE users ADD COLUMN ${name} INTEGER NOT NULL DEFAULT 0`,
@@ -127,6 +127,58 @@ export function createAuth(db, take) {
           )
           .get(digest(token), Date.now())
       );
+    },
+    account(id) {
+      return id === 0
+        ? { email: '', phone: '', admin: 0 }
+        : db
+            .prepare('SELECT email, phone, admin FROM users WHERE id=?')
+            .get(id);
+    },
+    // A member edits their own name and phone; email stays the sign-in name.
+    updateProfile(user, data) {
+      check(user.id !== 0, 'The original demo wallet has no account');
+      const { email } = db
+        .prepare('SELECT email FROM users WHERE id=?')
+        .get(user.id);
+      const { name, phone } = profile(data, email);
+      db.prepare('UPDATE users SET name=?, phone=? WHERE id=?').run(
+        name,
+        phone,
+        user.id,
+      );
+      return { ...user, name };
+    },
+    // Changing the password signs out every other device.
+    async changePassword(req, user, data) {
+      check(user.id !== 0, 'The original demo wallet has no account');
+      checkPassword(data.password);
+      check(
+        typeof data.current === 'string' && data.current.length <= 128,
+        'Enter your current password',
+      );
+      const refund = take('password:' + user.id, 5, 15 * minute);
+      const row = db
+        .prepare('SELECT salt, hash FROM users WHERE id=?')
+        .get(user.id);
+      const actual = await derive(data.current, row.salt, 64);
+      if (!timingSafeEqual(actual, Buffer.from(row.hash, 'hex')))
+        throw new HttpError(400, 'Current password is incorrect');
+      refund();
+      const salt = randomBytes(16).toString('hex');
+      const hash = (await derive(data.password, salt, 64)).toString('hex');
+      db.exec('BEGIN IMMEDIATE');
+      db.prepare('UPDATE users SET salt=?, hash=? WHERE id=?').run(
+        salt,
+        hash,
+        user.id,
+      );
+      db.prepare('DELETE FROM sessions WHERE user_id=? AND token<>?').run(
+        user.id,
+        digest(bearer(req)),
+      );
+      db.exec('COMMIT');
+      return { ok: true };
     },
     logout(req) {
       const token = bearer(req);
@@ -173,6 +225,12 @@ export function createAuth(db, take) {
           set('blocked=1');
           endSessions();
         };
+      } else if (data.action === 'grant-admin') {
+        label = 'Admin access granted';
+        apply = () => set('admin=1');
+      } else if (data.action === 'revoke-admin') {
+        label = 'Admin access removed';
+        apply = () => set('admin=0');
       } else if (data.action === 'unblock') {
         label = 'User unblocked';
         apply = () => set('blocked=0');
@@ -181,7 +239,7 @@ export function createAuth(db, take) {
         label = 'User deleted';
         apply = () => {
           set(
-            'name=?, email=?, phone=?, salt=?, hash=?, blocked=1, deleted=1',
+            'name=?, email=?, phone=?, salt=?, hash=?, blocked=1, deleted=1, admin=0',
             'Deleted user',
             `deleted-${user.id}`,
             '',

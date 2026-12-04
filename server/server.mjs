@@ -109,13 +109,109 @@ function targetUser(id) {
   return user;
 }
 
+db.exec(`CREATE TABLE IF NOT EXISTS wallet_photos (user_id INTEGER PRIMARY KEY, url TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS desk_profiles (currency TEXT PRIMARY KEY, name TEXT NOT NULL,
+    title TEXT NOT NULL, market TEXT NOT NULL, photo TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS uploads (id TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
+    type TEXT NOT NULL, data BLOB NOT NULL, time INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS uploads_user ON uploads(user_id);
+  CREATE TRIGGER IF NOT EXISTS remove_deleted_wallet_photo AFTER UPDATE OF deleted ON users
+    WHEN NEW.deleted=1 BEGIN DELETE FROM wallet_photos WHERE user_id=NEW.id; END;
+  CREATE TRIGGER IF NOT EXISTS remove_deleted_uploads AFTER UPDATE OF deleted ON users
+    WHEN NEW.deleted=1 BEGIN DELETE FROM uploads WHERE user_id=NEW.id; END;`);
+// Uploaded photos are served at /media/u/<id>.<ext>; ids are random.
+const uploadPath = /^\/media\/u\/([a-f0-9]{32})\.(?:jpg|png|webp)$/;
+const imageTypes = [
+  [
+    'image/jpeg',
+    'jpg',
+    bytes => bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff,
+  ],
+  [
+    'image/png',
+    'png',
+    bytes =>
+      bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')),
+  ],
+  [
+    'image/webp',
+    'webp',
+    bytes =>
+      bytes.toString('latin1', 0, 4) === 'RIFF' &&
+      bytes.toString('latin1', 8, 12) === 'WEBP',
+  ],
+];
+const maxUpload = 2 * 1024 * 1024;
+function saveUpload(user, image) {
+  requireValue(
+    typeof image === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(image),
+    'Choose a photo to upload',
+  );
+  const bytes = Buffer.from(image, 'base64');
+  requireValue(
+    bytes.length > 0 && bytes.length <= maxUpload,
+    'Use a photo up to 2 MB',
+  );
+  const match = imageTypes.find(([, , test]) => test(bytes));
+  requireValue(match, 'Use a JPEG, PNG or WebP photo');
+  const [type, ext] = match;
+  const id = randomBytes(16).toString('hex');
+  db.exec('BEGIN IMMEDIATE');
+  db.prepare('DELETE FROM uploads WHERE user_id=?').run(user.id);
+  db.prepare('INSERT INTO uploads VALUES(?,?,?,?,?)').run(
+    id,
+    user.id,
+    type,
+    bytes,
+    Date.now(),
+  );
+  db.prepare(
+    'INSERT INTO wallet_photos VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET url=excluded.url',
+  ).run(user.id, `/media/u/${id}.${ext}`);
+  db.exec('COMMIT');
+}
+const readUpload = db.prepare('SELECT type, data FROM uploads WHERE id=?');
+const readPhoto = db.prepare('SELECT url FROM wallet_photos WHERE user_id=?');
+const readDesk = db.prepare(
+  'SELECT name,title,market,photo FROM desk_profiles WHERE currency=?',
+);
+for (const code of currencies) {
+  db.prepare('INSERT OR IGNORE INTO desk_profiles VALUES(?,?,?,?,?)').run(
+    code,
+    'রাফি ইসলাম',
+    'ডেমো ফরেক্স ট্রেডার',
+    'EUR/USD',
+    '/media/trader.jpg',
+  );
+}
+function photoUrl(value, bundled) {
+  requireValue(
+    typeof value === 'string' && value.length <= 2048,
+    'Enter a photo URL up to 2048 characters',
+  );
+  const url = value.trim();
+  if (url && url !== bundled && !uploadPath.test(url)) {
+    requireValue(
+      URL.canParse(url) && new URL(url).protocol === 'https:',
+      'Use an HTTPS photo URL',
+    );
+  }
+  return url;
+}
 function state(currency, user) {
   const events = readEvents.all(user.id, currency);
+  const account = auth.account(user.id) ?? { email: '', phone: '', admin: 0 };
   return {
     ...totals(events),
     currency,
     userId: user.id,
     name: user.name,
+    email: account.email,
+    phone: account.phone,
+    // Only accounts marked as admin see the Admin menu in the app.
+    isAdmin: account.admin === 1,
+    photo: readPhoto.get(user.id)?.url ?? '',
+    trader: readDesk.get(currency),
     events,
     settings: JSON.parse(
       db.prepare('SELECT data FROM settings WHERE id=1').get().data,
@@ -150,10 +246,17 @@ const readPending = db.prepare(`SELECT id, user_id, currency, amount, time
   FROM events WHERE kind='withdraw' AND status='pending' ORDER BY id`);
 function overview() {
   const users = [
-    { ...originalWallet, email: '', phone: '', blocked: 0, deleted: 0 },
+    {
+      ...originalWallet,
+      email: '',
+      phone: '',
+      blocked: 0,
+      deleted: 0,
+      admin: 0,
+    },
     ...db
       .prepare(
-        'SELECT id, name, email, phone, time, blocked, deleted FROM users ORDER BY id DESC',
+        'SELECT id, name, email, phone, time, blocked, deleted, admin FROM users ORDER BY id DESC',
       )
       .all(),
   ];
@@ -187,6 +290,14 @@ const consoleFile = (name, type) => ({
   body: readFileSync(new URL(`./console/${name}`, import.meta.url)),
 });
 const consoleFiles = {
+  '/media/profile.jpg': {
+    type: 'image/jpeg',
+    body: readFileSync(new URL('./media/profile.jpg', import.meta.url)),
+  },
+  '/media/trader.jpg': {
+    type: 'image/jpeg',
+    body: readFileSync(new URL('./media/trader.jpg', import.meta.url)),
+  },
   '/console': consoleFile('index.html', 'text/html; charset=utf-8'),
   '/console/app.js': consoleFile('app.js', 'text/javascript; charset=utf-8'),
   '/console/style.css': consoleFile('style.css', 'text/css; charset=utf-8'),
@@ -217,6 +328,19 @@ const server = http.createServer(async (req, res) => {
     const route = url.pathname === '/console/' ? '/console' : url.pathname;
     const file = req.method === 'GET' && consoleFiles[route];
     if (file) return sendConsole(res, file);
+    const uploaded = req.method === 'GET' && uploadPath.exec(route);
+    if (uploaded) {
+      take('ip:' + clientAddress(req), 300, 60000);
+      const image = readUpload.get(uploaded[1]);
+      if (!image) throw new HttpError(404, 'Photo not found');
+      res.writeHead(200, {
+        'Content-Type': image.type,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+      });
+      return res.end(Buffer.from(image.data));
+    }
     const admin = route.startsWith('/admin/');
     const address = clientAddress(req);
     const sessionUser = admin ? undefined : auth.user(req);
@@ -237,10 +361,17 @@ const server = http.createServer(async (req, res) => {
       refund();
     }
 
+    // Photo uploads arrive as base64, so they get a larger limit.
+    const limit =
+      route === '/profile/upload' && sessionUser ? 3 * 1024 * 1024 : 8192;
+    requireValue(
+      !(Number(req.headers['content-length']) >= limit),
+      'Request too large',
+    );
     let body = '';
     for await (const chunk of req) {
       body += chunk;
-      requireValue(body.length < 8192, 'Request too large');
+      requireValue(body.length < limit, 'Request too large');
     }
     const data = JSON.parse(body || '{}');
     if (route.startsWith('/auth/')) {
@@ -271,6 +402,28 @@ const server = http.createServer(async (req, res) => {
     if (route === '/admin/unlock')
       return respond(res, 200, walletResponse(state(currency, user), true));
 
+    if (route === '/profile/photo') {
+      db.prepare(
+        'INSERT INTO wallet_photos VALUES(?,?) ON CONFLICT(user_id) DO UPDATE SET url=excluded.url',
+      ).run(user.id, photoUrl(data.photo, '/media/profile.jpg'));
+      // Drop an uploaded photo once the profile no longer points at it.
+      db.prepare(
+        "DELETE FROM uploads WHERE user_id=? AND ? NOT LIKE '/media/u/' || id || '.%'",
+      ).run(user.id, readPhoto.get(user.id)?.url ?? '');
+      return respond(res, 200, walletResponse(state(currency, user), false));
+    }
+    if (route === '/profile/upload' && !admin) {
+      saveUpload(user, data.image);
+      return respond(res, 200, walletResponse(state(currency, user), false));
+    }
+    if (route === '/profile' && !admin) {
+      const updated = auth.updateProfile(user, data);
+      return respond(res, 200, walletResponse(state(currency, updated), false));
+    }
+    if (route === '/profile/password' && !admin) {
+      await auth.changePassword(req, user, data);
+      return respond(res, 200, walletResponse(state(currency, user), false));
+    }
     if (route === '/admin/user') {
       await auth.manage(user, data, label =>
         addAudit.run(Date.now(), label, currency, `User #${user.id}`),
@@ -290,6 +443,7 @@ const server = http.createServer(async (req, res) => {
       data.note,
       data.settings,
       data.previousSettings,
+      ...(route === '/admin/trader' ? [data.trader] : []),
     ]);
     db.exec('BEGIN IMMEDIATE');
     // Request identifiers are scoped to each user.
@@ -375,6 +529,26 @@ const server = http.createServer(async (req, res) => {
       );
       db.prepare('UPDATE config SET rate=? WHERE id=1').run(data.rate);
       audit('Trade rate changed', `${s.rate / 100}% to ${data.rate / 100}%`);
+    } else if (route === '/admin/trader') {
+      const trader = data.trader;
+      for (const field of ['name', 'title', 'market']) {
+        requireValue(
+          typeof trader?.[field] === 'string' &&
+            trader[field].trim().length > 0 &&
+            trader[field].length <= 80,
+          'Enter a trader name, title and market of up to 80 characters each',
+        );
+      }
+      db.prepare(
+        'UPDATE desk_profiles SET name=?, title=?, market=?, photo=? WHERE currency=?',
+      ).run(
+        trader.name.trim(),
+        trader.title.trim(),
+        trader.market.trim(),
+        photoUrl(trader.photo, '/media/trader.jpg'),
+        currency,
+      );
+      audit('Trader profile updated', trader.name.trim());
     } else if (route === '/admin/settings') {
       const settings = validateSettings(data.settings);
       if (data.previousSettings !== undefined) {

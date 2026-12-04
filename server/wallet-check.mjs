@@ -485,3 +485,137 @@ test('the admin console is served and manages accounts', () =>
     assert.equal(overview.audit[0].action, 'User deleted');
     assert.ok(!JSON.stringify(overview.audit).includes('secret'));
   }));
+
+test('dashboard photos follow the account and trader profiles follow the currency', () =>
+  withWallet(async (call, port) => {
+    const photo = 'https://example.test/member.jpg';
+    assert.equal(
+      (await call('/profile/photo', { photo, userId: 0 }))[1].photo,
+      photo,
+    );
+    assert.equal((await call('/wallet?currency=INR'))[1].photo, photo);
+    assert.equal((await call('/profile/photo', { photo: 'invalid' }))[0], 400);
+    const trader = {
+      name: 'Desk B',
+      title: 'Analyst',
+      market: 'USD/INR',
+      photo: 'https://example.test/trader.jpg',
+    };
+    assert.equal(
+      (await call('/admin/trader', { trader, currency: 'INR' }))[0],
+      403,
+    );
+    assert.equal(
+      (
+        await call('/admin/trader', { trader, currency: 'INR' }, 'demo-test')
+      )[0],
+      200,
+    );
+    assert.deepEqual((await call('/wallet?currency=INR'))[1].trader, trader);
+    const other = (await call('/wallet'))[1].trader;
+    assert.notEqual(other.name, trader.name);
+    assert.equal(
+      (await fetch('http://127.0.0.1:' + port + other.photo)).headers.get(
+        'content-type',
+      ),
+      'image/jpeg',
+    );
+    assert.equal((await call('/profile/photo', { photo: '' }))[1].photo, '');
+  }));
+
+test('members manage their own profile, photo upload and password', () =>
+  withWallet(async (call, port) => {
+    const [, first] = await call('/wallet');
+    assert.equal(first.email, 'first@example.com');
+    assert.equal(first.phone, '+8801700000000');
+    const [, renamed] = await call('/profile', {
+      name: '  New   Name ',
+      phone: '+880 1800-000000',
+    });
+    assert.equal(renamed.name, 'New Name');
+    assert.equal(renamed.phone, '+8801800000000');
+    assert.equal((await call('/wallet'))[1].name, 'New Name');
+    assert.equal(
+      (await call('/profile', { name: '', phone: '1234567' }))[0],
+      400,
+    );
+
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64',
+    );
+    const [status, uploaded] = await call('/profile/upload', {
+      image: png.toString('base64'),
+    });
+    assert.equal(status, 200);
+    assert.match(uploaded.photo, /^\/media\/u\/[a-f0-9]{32}\.png$/);
+    const served = await fetch('http://127.0.0.1:' + port + uploaded.photo);
+    assert.equal(served.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await served.arrayBuffer()), png);
+    assert.equal(
+      (
+        await call('/profile/upload', {
+          image: Buffer.from('<svg/>').toString('base64'),
+        })
+      )[0],
+      400,
+    );
+    // Oversized uploads are refused, with 400 or a closed connection.
+    const huge = await call('/profile/upload', {
+      image: 'A'.repeat(4 * 1024 * 1024),
+    }).catch(() => [400]);
+    assert.equal(huge[0], 400);
+    await call('/profile/photo', { photo: '' });
+    assert.equal(
+      (await fetch('http://127.0.0.1:' + port + uploaded.photo)).status,
+      404,
+    );
+
+    assert.equal(
+      (
+        await call('/profile/password', {
+          current: 'wrong pass',
+          password: 'new password',
+        })
+      )[0],
+      400,
+    );
+    const [, other] = await call('/auth/login', {
+      email: 'first@example.com',
+      password: 'correct horse',
+    });
+    assert.equal(
+      (
+        await call('/profile/password', {
+          current: 'correct horse',
+          password: 'new password',
+        })
+      )[0],
+      200,
+    );
+    assert.equal((await call('/wallet'))[0], 200);
+    assert.equal((await call('/wallet', undefined, '', other.token))[0], 401);
+    assert.equal(
+      (
+        await call('/auth/login', {
+          email: 'first@example.com',
+          password: 'new password',
+        })
+      )[0],
+      200,
+    );
+  }));
+
+test('only accounts marked as admin are told to show the Admin menu', () =>
+  withWallet(async call => {
+    assert.equal((await call('/wallet'))[1].isAdmin, false);
+    const grant = (action, key = 'demo-test') =>
+      call('/admin/user', { userId: 1, action }, key);
+    assert.equal((await grant('grant-admin', 'wrong'))[0], 403);
+    assert.equal((await grant('grant-admin'))[0], 200);
+    assert.equal((await call('/wallet'))[1].isAdmin, true);
+    const overview = (await call('/admin/overview', undefined, 'demo-test'))[1];
+    assert.equal(overview.users.find(u => u.id === 1).admin, 1);
+    assert.equal((await grant('revoke-admin'))[0], 200);
+    assert.equal((await call('/wallet'))[1].isAdmin, false);
+  }));

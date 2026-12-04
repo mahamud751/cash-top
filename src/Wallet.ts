@@ -26,7 +26,15 @@ export type Settings = {
   features: Record<Action, boolean>;
   presets: Record<Currency, number[]>;
 };
+export type Trader = {
+  name: string;
+  title: string;
+  market: string;
+  photo: string;
+};
 export type Wallet = {
+  photo?: string;
+  trader?: Trader;
   events: Entry[];
   balance: number;
   deposit: number;
@@ -42,6 +50,9 @@ export type Wallet = {
   settings?: Settings;
   userId?: number;
   name?: string;
+  email?: string;
+  phone?: string;
+  isAdmin?: boolean;
   users?: {
     id: number;
     name: string;
@@ -71,8 +82,19 @@ export const defaultSettings: Settings = {
 const precision = { BDT: 2, USDT: 6, INR: 2 };
 const symbols = { BDT: '৳', USDT: 'USDT ', INR: '₹' };
 
+let displayDigits: ((text: string) => string) | null = null;
+/** Lets the chosen language write amounts in its own digits. */
+export function setDisplayDigits(convert: typeof displayDigits) {
+  displayDigits = convert;
+}
+// Bangla and Devanagari keyboards type their own digits.
+const toAscii = (value: string) =>
+  value
+    .replace(/[০-৯]/g, d => String(d.charCodeAt(0) - 0x09e6))
+    .replace(/[०-९]/g, d => String(d.charCodeAt(0) - 0x0966));
+
 export function parseAmount(value: string, currency: Currency) {
-  const parts = /^(-?)(\d+)(?:\.(\d+))?$/.exec(value.trim());
+  const parts = /^(-?)(\d+)(?:\.(\d+))?$/.exec(toAscii(value.trim()));
   const digits = precision[currency];
   if (!parts || (parts[3]?.length ?? 0) > digits) return NaN;
   const units = Number(parts[2] + (parts[3] ?? '').padEnd(digits, '0'));
@@ -93,7 +115,8 @@ export function money(amount: number, currency: Currency) {
     '.',
   );
   const grouped = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return `${symbols[currency]}${grouped}.${fraction.padEnd(2, '0')}`;
+  const text = `${symbols[currency]}${grouped}.${fraction.padEnd(2, '0')}`;
+  return displayDigits ? displayDigits(text) : text;
 }
 
 export const pnl = (amount: number, currency: Currency) =>
