@@ -828,8 +828,14 @@ const serverErrors: Record<string, Partial<Record<Language, string>>> = {
     hi: 'HTTPS फ़ोटो लिंक दें',
   },
   'Request too large': {
-    bn: 'ফাইলটি অনেক বড়',
-    hi: 'फ़ाइल बहुत बड़ी है',
+    en: 'This photo is too large. Please choose a smaller one.',
+    bn: 'ছবিটি অনেক বড়। ছোট একটি ছবি বেছে নিন।',
+    hi: 'यह फ़ोटो बहुत बड़ी है। छोटी फ़ोटो चुनें।',
+  },
+  'Server error': {
+    en: 'The server had a problem. Please try again.',
+    bn: 'সার্ভারে সমস্যা হয়েছে। আবার চেষ্টা করুন।',
+    hi: 'सर्वर में समस्या हुई। फिर से कोशिश करें।',
   },
   'This change would make the wallet balance negative': {
     bn: 'এই পরিবর্তনে ওয়ালেট ব্যালেন্স ঋণাত্মক হয়ে যাবে',

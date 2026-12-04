@@ -76,6 +76,9 @@ test('shows the wallet totals and opens the preset deposit form', async () => {
   const original = globalThis.fetch;
   globalThis.fetch = jest.fn().mockResolvedValue({
     ok: true,
+    text: async function (this: { json: () => Promise<unknown> }) {
+      return JSON.stringify(await this.json());
+    },
     json: async () => ({
       token: 'session-token',
       email: 'demo@example.com',
@@ -126,6 +129,9 @@ test('refreshes shared settings in the foreground and switches currency ledgers'
   let tradeProfit = 45000;
   globalThis.fetch = jest.fn().mockImplementation(async (url: string) => ({
     ok: true,
+    text: async function (this: { json: () => Promise<unknown> }) {
+      return JSON.stringify(await this.json());
+    },
     json: async () => {
       if (url.endsWith('/auth/login'))
         return { token: 'session-token', email: 'demo@example.com' };
@@ -226,6 +232,9 @@ test.each(['sign out', 'expiry'])(
     const fetchMock = jest.fn().mockImplementation(async () => ({
       ok,
       status: ok ? 200 : 401,
+      text: async function (this: { json: () => Promise<unknown> }) {
+        return JSON.stringify(await this.json());
+      },
       json: async () =>
         ok
           ? { balance: 100, profit: 0, deposit: 100, rate: 0, events: [] }
@@ -270,6 +279,9 @@ test('signing in saves the session token but not the password', async () => {
   const token = 'b'.repeat(64);
   globalThis.fetch = jest.fn().mockResolvedValue({
     ok: true,
+    text: async function (this: { json: () => Promise<unknown> }) {
+      return JSON.stringify(await this.json());
+    },
     json: async () => ({
       token,
       email: 'demo@example.com',
@@ -303,6 +315,9 @@ test('account creation sends name, email, phone and password', async () => {
   const fetchMock = jest.fn().mockResolvedValue({
     ok: false,
     status: 409,
+    text: async function (this: { json: () => Promise<unknown> }) {
+      return JSON.stringify(await this.json());
+    },
     json: async () => ({ error: 'Email is already registered' }),
   });
   globalThis.fetch = fetchMock;
@@ -381,6 +396,9 @@ test('the trade page labels its chart as simulated', async () => {
   mockStore.saved = { username: 'demo@example.com', password: 'c'.repeat(64) };
   globalThis.fetch = jest.fn().mockResolvedValue({
     ok: true,
+    text: async function (this: { json: () => Promise<unknown> }) {
+      return JSON.stringify(await this.json());
+    },
     json: async () => ({
       balance: 100,
       deposit: 100,
@@ -420,6 +438,9 @@ test('activity filters group other entries and total money in and out', async ()
   });
   globalThis.fetch = jest.fn().mockResolvedValue({
     ok: true,
+    text: async function (this: { json: () => Promise<unknown> }) {
+      return JSON.stringify(await this.json());
+    },
     json: async () => ({
       balance: 0,
       deposit: 0,
@@ -473,6 +494,9 @@ test('the menu switches the whole app between English, Bangla and Hindi', async 
   const original = globalThis.fetch;
   globalThis.fetch = jest.fn().mockResolvedValue({
     ok: true,
+    text: async function (this: { json: () => Promise<unknown> }) {
+      return JSON.stringify(await this.json());
+    },
     json: async () => ({
       token: 'session-token',
       email: 'demo@example.com',
@@ -522,6 +546,9 @@ test('only admins see the Admin menu', async () => {
   let isAdmin = false;
   globalThis.fetch = jest.fn().mockImplementation(async () => ({
     ok: true,
+    text: async function (this: { json: () => Promise<unknown> }) {
+      return JSON.stringify(await this.json());
+    },
     json: async () => ({
       token: 'session-token',
       email: 'demo@example.com',

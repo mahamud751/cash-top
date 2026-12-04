@@ -132,7 +132,17 @@ async function request<T = Wallet>(
     res = await fetch(emulatorApi + route, options);
     if (res.ok) api = emulatorApi;
   }
-  const result = await res.json();
+  // A proxy in front of the server (such as nginx) may answer with an HTML
+  // page, for example "413 Request Entity Too Large"; never show that raw.
+  const text = await res.text();
+  let result;
+  try {
+    result = JSON.parse(text);
+  } catch {
+    throw new ApiError(
+      res.status === 413 ? 'Request too large' : 'Server error',
+    );
+  }
   if (res.status === 401 && token && token === sessionToken) onSessionExpired();
   if (!res.ok) throw new ApiError(result.error);
   return result;
@@ -619,9 +629,11 @@ const mediaUri = (url?: string) =>
 async function choosePhoto() {
   const result = await launchImageLibrary({
     mediaType: 'photo',
-    maxWidth: 800,
-    maxHeight: 800,
-    quality: 0.8,
+    // Photos show at most about 100 px wide, so 512 px keeps uploads small
+    // (well under the 1 MB request limit of a typical proxy).
+    maxWidth: 512,
+    maxHeight: 512,
+    quality: 0.7,
     includeBase64: true,
     selectionLimit: 1,
   });
@@ -629,6 +641,11 @@ async function choosePhoto() {
   const asset = result.assets?.[0];
   if (result.errorCode || !asset?.base64) {
     Alert.alert(t('profile.photoFailed'), t('profile.photoFailedBody'));
+    return undefined;
+  }
+  // About 700 KB of photo; anything bigger would be refused anyway.
+  if (asset.base64.length > 950000) {
+    Alert.alert(t('profile.photoFailed'), translateError('Request too large'));
     return undefined;
   }
   return asset.base64;
