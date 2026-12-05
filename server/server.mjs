@@ -218,8 +218,41 @@ function photoUrl(value, bundled) {
   }
   return url;
 }
+// Exchange rates: how many units of each currency one USDT buys, x10000.
+db.exec(
+  'CREATE TABLE IF NOT EXISTS fx (currency TEXT PRIMARY KEY, per_usdt INTEGER NOT NULL)',
+);
+const defaultFx = { BDT: 1220000, INR: 880000 };
+for (const [code, value] of Object.entries(defaultFx))
+  db.prepare('INSERT OR IGNORE INTO fx VALUES(?,?)').run(code, value);
+const fxScale = 10000;
+const precisionOf = { BDT: 2, USDT: 6, INR: 2 };
+function readFx() {
+  const fx = { USDT: fxScale };
+  for (const row of db.prepare('SELECT currency, per_usdt FROM fx').all())
+    fx[row.currency] = row.per_usdt;
+  return fx;
+}
+// Converts an amount in minor units of one currency into another's.
+function convert(amount, from, to, fx) {
+  if (from === to) return amount;
+  const top = BigInt(amount) * 10n ** BigInt(precisionOf[to]) * BigInt(fx[to]);
+  const bottom = 10n ** BigInt(precisionOf[from]) * BigInt(fx[from]);
+  const sign = top < 0n ? -1n : 1n;
+  return Number((sign * (sign * top * 2n + bottom)) / (2n * bottom));
+}
+const readUserEvents = db.prepare(
+  'SELECT * FROM events WHERE user_id=? ORDER BY id DESC',
+);
 function state(currency, user) {
   const events = readEvents.all(user.id, currency);
+  const fx = readFx();
+  // The dashboard shows every wallet of the user in the chosen currency.
+  const dashboardEvents = readUserEvents.all(user.id).map(event => ({
+    ...event,
+    amount: convert(event.amount, event.currency, currency, fx),
+    stake: convert(event.stake, event.currency, currency, fx),
+  }));
   const account = auth.account(user.id) ?? { email: '', phone: '', admin: 0 };
   return {
     ...totals(events),
@@ -233,6 +266,8 @@ function state(currency, user) {
     photo: readPhoto.get(user.id)?.url ?? '',
     trader: readDesk.get(currency),
     events,
+    dashboardEvents,
+    fx,
     settings: JSON.parse(
       db.prepare('SELECT data FROM settings WHERE id=1').get().data,
     ),
@@ -256,6 +291,7 @@ function walletResponse(wallet, admin) {
   return {
     ...wallet,
     events: wallet.events.map(({ note, ...entry }) => entry),
+    dashboardEvents: wallet.dashboardEvents.map(({ note, ...entry }) => entry),
   };
 }
 
@@ -298,6 +334,7 @@ function overview() {
     })),
     pending: readPending.all(),
     audit: readAudit.all(),
+    fx: readFx(),
     settings: JSON.parse(
       db.prepare('SELECT data FROM settings WHERE id=1').get().data,
     ),
@@ -401,7 +438,12 @@ const server = http.createServer(async (req, res) => {
       requireValue(req.method === 'POST', 'Unknown request');
       if (route === '/auth/logout') return respond(res, 200, auth.logout(req));
       requireValue(
-        route === '/auth/login' || route === '/auth/register',
+        [
+          '/auth/login',
+          '/auth/register',
+          '/auth/referral',
+          '/auth/demo',
+        ].includes(route),
         'Unknown request',
       );
       return respond(res, 200, await auth.enter(route, data, address));
@@ -473,6 +515,7 @@ const server = http.createServer(async (req, res) => {
       data.note,
       data.settings,
       data.previousSettings,
+      data.fx,
       ...(route === '/admin/trader' ? [data.trader] : []),
     ]);
     db.exec('BEGIN IMMEDIATE');
@@ -521,7 +564,7 @@ const server = http.createServer(async (req, res) => {
         time,
         action,
         currency,
-        ['/admin/rate', '/admin/settings'].includes(route)
+        ['/admin/rate', '/admin/settings', '/admin/fx'].includes(route)
           ? detail
           : `User #${user.id}: ${detail}`,
       );
@@ -559,6 +602,31 @@ const server = http.createServer(async (req, res) => {
       );
       db.prepare('UPDATE config SET rate=? WHERE id=1').run(data.rate);
       audit('Trade rate changed', `${s.rate / 100}% to ${data.rate / 100}%`);
+    } else if (route === '/admin/fx') {
+      const before = readFx();
+      for (const code of Object.keys(defaultFx)) {
+        const value = data.fx?.[code];
+        requireValue(
+          Number.isSafeInteger(value) && value > 0 && value <= 1e12,
+          'Enter a positive exchange rate for each currency',
+        );
+      }
+      for (const code of Object.keys(defaultFx))
+        db.prepare('UPDATE fx SET per_usdt=? WHERE currency=?').run(
+          data.fx[code],
+          code,
+        );
+      audit(
+        'Exchange rate changed',
+        Object.keys(defaultFx)
+          .map(
+            code =>
+              `1 USDT = ${before[code] / fxScale} → ${
+                data.fx[code] / fxScale
+              } ${code}`,
+          )
+          .join('; '),
+      );
     } else if (route === '/admin/trader') {
       const trader = data.trader;
       for (const field of ['name', 'title', 'market']) {

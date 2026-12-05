@@ -63,18 +63,24 @@ export function DashboardOverview({
 }) {
   useLanguage();
   const now = new Date();
-  const start = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+  // Profit and loss cover today (device time), compared with yesterday.
+  const start = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+  ).getTime();
   const previousStart = new Date(
     now.getFullYear(),
-    now.getMonth() - 1,
-    1,
+    now.getMonth(),
+    now.getDate() - 1,
   ).getTime();
   let income = 0,
     profit = 0,
     loss = 0,
     previousIncome = 0;
-  const reversed = new Set(wallet.events.map(e => e.reverses));
-  const entries = wallet.events.filter(
+  const events = wallet.dashboardEvents ?? wallet.events;
+  const reversed = new Set(events.map(e => e.reverses));
+  const entries = events.filter(
     e => !e.reverses && !reversed.has(e.id) && e.status === 'completed',
   );
   for (const entry of entries) {
@@ -128,7 +134,7 @@ export function DashboardOverview({
               : (growth < 0 ? '↘ ' : '↗ +') +
                 digits(growth.toFixed(1)) +
                 '%'}{' '}
-            {t('home.thisMonth')}
+            {t('home.today')}
           </Text>
         </Pressable>
         <Pressable
@@ -147,7 +153,7 @@ export function DashboardOverview({
           <Text numberOfLines={2} adjustsFontSizeToFit style={d.name}>
             {name}
           </Text>
-          <Text style={d.id}>ID: #{digits(wallet.userId ?? '—')}</Text>
+          <Text style={d.id}>{t('dash.referNo', { id: digits(wallet.userId ?? '—') })}</Text>
         </Pressable>
       </View>
       <Pressable onPress={onTrade} accessibilityRole="button" style={d.trader}>
@@ -235,21 +241,19 @@ const d = StyleSheet.create({
   },
   initialText: { color: teal, fontWeight: '700', fontSize: 21 },
   hero: {
-    flexGrow: 1.5,
     flexDirection: 'row',
     borderRadius: 28,
     backgroundColor: '#155669',
     overflow: 'hidden',
     paddingHorizontal: 18,
-    paddingVertical: 20,
-    minHeight: 153,
+    paddingVertical: 14,
     elevation: 4,
   },
   heroLeft: {
     flex: 1.7,
-    justifyContent: 'space-around',
+    justifyContent: 'center',
     paddingRight: 12,
-    gap: 8,
+    gap: 6,
   },
   line: {
     flexDirection: 'row',
@@ -269,7 +273,7 @@ const d = StyleSheet.create({
     paddingVertical: 2,
     backgroundColor: '#466467',
   },
-  balance: { fontSize: 32, fontWeight: '800', color: '#fff' },
+  balance: { fontSize: 28, fontWeight: '800', color: '#fff' },
   heroTag: {
     alignSelf: 'flex-start',
     color: '#b6e6dc',

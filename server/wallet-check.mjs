@@ -308,7 +308,6 @@ test('accounts isolate wallets and sessions can be ended', () =>
       { name: 'x'.repeat(81) },
       { name: undefined },
       { email: 'not-an-email' },
-      { email: undefined },
       { phone: '123' },
       { phone: 'call me maybe' },
       { phone: undefined },
@@ -662,4 +661,74 @@ test('only accounts marked as admin are told to show the Admin menu', () =>
     assert.equal(overview.users.find(u => u.id === 1).admin, 1);
     assert.equal((await grant('revoke-admin'))[0], 200);
     assert.equal((await call('/wallet'))[1].isAdmin, false);
+  }));
+
+test('ID registration, referral verification and demo credentials work without email', () =>
+  withWallet(async call => {
+    const account = {
+      name: 'নতুন সদস্য',
+      phone: 'id-95820',
+      password: 'abc123',
+      referral: 'gold100',
+    };
+    assert.equal((await call('/auth/referral', { code: 'wrong' }))[0], 400);
+    assert.equal(
+      (await call('/auth/referral', { code: 'gold100' }))[1].code,
+      'GOLD100',
+    );
+    assert.equal(
+      (await call('/auth/register', { ...account, referral: 'wrong' }))[0],
+      400,
+    );
+    assert.equal((await call('/auth/register', account))[0], 200);
+    assert.equal((await call('/auth/register', account))[0], 409);
+    assert.equal(
+      (
+        await call('/auth/login', {
+          identifier: 'ID-৯৫৮২০',
+          password: account.password,
+        })
+      )[0],
+      200,
+    );
+    const [, demo] = await call('/auth/demo', {});
+    assert.equal((await call('/auth/login', demo))[0], 200);
+    const [, draft] = await call('/auth/demo', { registration: true });
+    assert.equal(
+      (
+        await call('/auth/register', {
+          ...account,
+          phone: draft.identifier,
+          password: draft.password,
+        })
+      )[0],
+      200,
+    );
+  }));
+
+test('dashboard shows every wallet in the chosen currency at the admin rate', () =>
+  withWallet(async call => {
+    // The opening income of ৳450.00 is in the BDT wallet.
+    const amounts = async code =>
+      (await call(`/wallet?currency=${code}`))[1].dashboardEvents
+        .filter(e => e.kind === 'income')
+        .map(e => e.amount);
+    assert.deepEqual(await amounts('BDT'), [45000]);
+    assert.equal(
+      (await call('/admin/fx', { fx: { BDT: 1000000, INR: 900000 } }))[0],
+      403,
+    );
+    assert.equal(
+      (
+        await call('/admin/fx', { fx: { BDT: 0, INR: 900000 } }, 'demo-test')
+      )[0],
+      400,
+    );
+    await call('/admin/fx', { fx: { BDT: 1000000, INR: 900000 } }, 'demo-test');
+    // 1 USDT = 100 BDT = 90 INR, so ৳450 is $4.5 and ₹405.
+    assert.deepEqual(await amounts('USDT'), [4500000]);
+    assert.deepEqual(await amounts('INR'), [40500]);
+    const wallet = (await call('/wallet?currency=USDT'))[1];
+    assert.equal(wallet.balance, 0);
+    assert.equal(wallet.fx.BDT, 1000000);
   }));

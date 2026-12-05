@@ -36,6 +36,10 @@ export type Wallet = {
   photo?: string;
   trader?: Trader;
   events: Entry[];
+  /** Every wallet of the user, converted into the chosen currency. */
+  dashboardEvents?: Entry[];
+  /** Units of each currency one USDT buys, times 10000. */
+  fx?: Record<Currency, number>;
   balance: number;
   deposit: number;
   profit: number;
@@ -80,7 +84,7 @@ export const defaultSettings: Settings = {
   },
 };
 const precision = { BDT: 2, USDT: 6, INR: 2 };
-const symbols = { BDT: '৳', USDT: 'USDT ', INR: '₹' };
+const symbols = { BDT: '৳', USDT: '$', INR: '₹' };
 
 let displayDigits: ((text: string) => string) | null = null;
 /** Lets the chosen language write amounts in its own digits. */

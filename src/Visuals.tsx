@@ -13,6 +13,17 @@ import Svg, {
 import type { Candle } from './Candles';
 
 const paths = {
+  trend: 'M3 16l6-6 5 4 7-8m-6 0h6v6',
+  lock: 'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3',
+  key: 'M14 3a6 6 0 1 1-4 10l-6 7H2v-4l7-7a6 6 0 0 1 5-6z M15 7h.1',
+  mail: 'M2 5h20v14H2z M3 6l9 7 9-7',
+  phone: 'M6 2h12v20H6z M11 18h2',
+  gift: 'M3 8h18v5H3z M5 13v8h14v-8 M12 8v13 M12 8C2 9 6-3 12 8c6-11 10 1 0 0z',
+  enter: 'M3 12h13m-5-5 5 5-5 5 M17 3h4v18h-4',
+  addUser:
+    'M15 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z M2 21c0-8 11-9 15-4 M19 9v6m-3-3h6',
+  spark:
+    'm9 2 2 6 6 2-6 2-2 6-2-6-6-2 6-2z M18 14l1 3 3 1-3 1-1 3-1-3-3-1 3-1z',
   menu: 'M3 3h7v9H3z M14 3h7v5h-7z M3 16h7v5H3z M14 12h7v9h-7z',
   bell: 'M5 16c2-2 2-4 2-7a5 5 0 0 1 10 0c0 3 0 5 2 7l1 2H4z M10 21q2 2 4 0',
   home: 'M3 10 12 3l9 7v10h-6v-6H9v6H3z',
@@ -52,6 +63,68 @@ export function Icon({
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+    </Svg>
+  );
+}
+export function ProviderIcon({ provider }: { provider: string }) {
+  return (
+    <Svg width={22} height={22} viewBox="0 0 24 24">
+      {provider === 'Google' ? (
+        <>
+          <Path
+            fill="#4285F4"
+            d="M21.6 12.2q0-1-.2-2H12v3.9h5.4a4.7 4.7 0 0 1-2 3.1l3.2 2.4c1.9-1.8 3-4.3 3-7.4z"
+          />
+          <Path
+            fill="#34A853"
+            d="M12 22c2.7 0 5-.9 6.6-2.4l-3.2-2.4c-.9.6-2 .9-3.4.9a6 6 0 0 1-5.6-4.2l-3.3 2.5A10 10 0 0 0 12 22z"
+          />
+          <Path
+            fill="#FBBC05"
+            d="M6.4 13.9a6 6 0 0 1 0-3.8L3.1 7.6a10 10 0 0 0 0 8.8z"
+          />
+          <Path
+            fill="#EA4335"
+            d="M12 5.9c1.5 0 2.7.5 3.7 1.4l2.8-2.8A9.5 9.5 0 0 0 12 2a10 10 0 0 0-8.9 5.6l3.3 2.5A6 6 0 0 1 12 5.9z"
+          />
+        </>
+      ) : provider === 'Facebook' ? (
+        <>
+          <Circle cx={12} cy={12} r={11} fill="#1877f2" />
+          <Path
+            fill="white"
+            d="M13.7 23v-8h2.7l.5-3.2h-3.2V9.7c0-1 .3-1.6 1.7-1.6h1.6V5.3l-2.3-.2c-2.5 0-4.2 1.5-4.2 4.3v2.4H8V15h2.5v8z"
+          />
+        </>
+      ) : (
+        <>
+          <Defs>
+            <LinearGradient id="insta" x2="0%" y2="100%">
+              <Stop offset="0" stopColor="#aa328c" />
+              <Stop offset="1" stopColor="#e77b3b" />
+            </LinearGradient>
+          </Defs>
+          <Rect
+            x={3}
+            y={3}
+            width={18}
+            height={18}
+            rx={5}
+            stroke="url(#insta)"
+            strokeWidth={2.2}
+            fill="none"
+          />
+          <Circle
+            cx={12}
+            cy={12}
+            r={4.2}
+            stroke="#c63f78"
+            strokeWidth={2}
+            fill="none"
+          />
+          <Circle cx={17.3} cy={6.8} r={1.2} fill="#aa328c" />
+        </>
+      )}
     </Svg>
   );
 }

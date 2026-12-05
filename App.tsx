@@ -21,7 +21,8 @@ import {
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { launchImageLibrary } from 'react-native-image-picker';
 import { minute, simulatedCandles, timeframes } from './src/Candles';
-import { CandleChart, Chart, Icon, IconName, Mark } from './src/Visuals';
+import { CandleChart, Chart, Icon, IconName } from './src/Visuals';
+import { SignIn } from './src/SignIn';
 import { DashboardOverview } from './src/DashboardOverview';
 import { clearSession, loadSession, saveSession } from './src/Session';
 import {
@@ -1151,6 +1152,66 @@ function AdminSettings({
   );
 }
 
+const fxCodes = ['BDT', 'INR'] as const;
+const fxText = (value: number) =>
+  String(value / 10000)
+    .replace(/(\.\d*?)0+$/, '$1')
+    .replace(/\.$/, '');
+
+function AdminExchange({
+  fx,
+  busy,
+  mutate,
+}: {
+  fx?: Record<Currency, number>;
+  busy: boolean;
+  mutate: AdminMutation;
+}) {
+  const [draft, setDraft] = useState<Partial<Record<Currency, string>>>({});
+  const [validation, setValidation] = useState('');
+  const shown = (code: Currency) =>
+    draft[code] ?? (fx?.[code] ? fxText(fx[code]) : '');
+  function save() {
+    const values: Partial<Record<Currency, number>> = {};
+    for (const code of fxCodes) {
+      const text = shown(code).trim().replace(',', '.');
+      if (!/^\d+(\.\d{1,4})?$/.test(text) || Number(text) <= 0)
+        return setValidation(t('admin.fxInvalid'));
+      values[code] = Math.round(Number(text) * 10000);
+    }
+    setValidation('');
+    mutate('/admin/fx', { fx: values }, () => {
+      setDraft({});
+      Alert.alert(t('admin.fxSaved'));
+    });
+  }
+  return (
+    <View style={s.card}>
+      <Text style={s.section}>{t('admin.fx')}</Text>
+      <Text style={s.small}>{t('admin.fxNote')}</Text>
+      {fxCodes.map(code => (
+        <View key={code}>
+          <Text style={s.bold}>{`1 USDT = … ${code}`}</Text>
+          <TextInput
+            accessibilityLabel={t('admin.fxA11y', { currency: code })}
+            value={shown(code)}
+            keyboardType="decimal-pad"
+            editable={!busy}
+            onChangeText={value => setDraft({ ...draft, [code]: value })}
+            style={s.input}
+          />
+        </View>
+      ))}
+      {!!validation && (
+        <Text accessibilityRole="alert" style={s.error}>
+          {validation}
+        </Text>
+      )}
+      <Button label={t('admin.saveFx')} onPress={save} busy={busy} />
+    </View>
+  );
+}
+
 function AdminAccounting({
   wallet,
   currency,
@@ -1350,135 +1411,6 @@ function AdminAccounting({
         ))}
       </View>
     </>
-  );
-}
-function SignIn({
-  notice,
-  onSignIn,
-}: {
-  notice: string;
-  onSignIn: (session: Session) => void;
-}) {
-  useLanguage();
-  const [registering, setRegistering] = useState(false);
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [phone, setPhone] = useState('');
-  const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(notice);
-  async function submit() {
-    if (busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      onSignIn(
-        await request<Session>(registering ? '/auth/register' : '/auth/login', {
-          email,
-          password,
-          ...(registering ? { name, phone } : {}),
-        }),
-      );
-    } catch (e) {
-      setError(e instanceof Error ? e.message : t('tryAgain'));
-      setBusy(false);
-    }
-  }
-  return (
-    <SafeAreaView style={s.app}>
-      <StatusBar barStyle="dark-content" />
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={s.grow}
-      >
-        <ScrollView
-          contentContainerStyle={s.page}
-          keyboardShouldPersistTaps="handled"
-        >
-          <View style={s.authBrand}>
-            <Mark />
-            <Text style={s.logo}>{defaultSettings.name}</Text>
-            <View style={s.spacer} />
-            <View style={s.demo}>
-              <View style={s.dot} />
-              <Text style={s.tiny}>{t('auth.demo')}</Text>
-            </View>
-          </View>
-          <LanguageChoices compact />
-          <View style={s.authHead}>
-            <Text style={s.title}>
-              {registering ? t('auth.create') : t('auth.welcome')}
-            </Text>
-            <Text style={s.body}>{t('auth.note')}</Text>
-          </View>
-          <View style={s.form}>
-            {registering && (
-              <Field
-                label={t('field.name')}
-                placeholder={t('field.fullName')}
-                autoCapitalize="words"
-                autoComplete="name"
-                maxLength={80}
-                value={name}
-                onChangeText={setName}
-              />
-            )}
-            <Field
-              label={t('field.email')}
-              placeholder={t('field.emailHint')}
-              keyboardType="email-address"
-              autoCapitalize="none"
-              autoCorrect={false}
-              autoComplete="email"
-              maxLength={254}
-              value={email}
-              onChangeText={setEmail}
-            />
-            {registering && (
-              <Field
-                label={t('field.phone')}
-                placeholder={t('field.phoneHint')}
-                keyboardType="phone-pad"
-                autoComplete="tel"
-                value={phone}
-                onChangeText={setPhone}
-              />
-            )}
-            <Field
-              label={t('field.password')}
-              placeholder={t('field.passwordHint')}
-              secureTextEntry
-              autoCapitalize="none"
-              autoComplete={registering ? 'new-password' : 'current-password'}
-              value={password}
-              onChangeText={setPassword}
-            />
-            {error ? (
-              <Text accessibilityRole="alert" style={s.error}>
-                {error}
-              </Text>
-            ) : null}
-            <Button
-              label={registering ? t('auth.register') : t('auth.continue')}
-              busy={busy}
-              onPress={submit}
-            />
-            <Pressable
-              accessibilityRole="button"
-              disabled={busy}
-              onPress={() => {
-                setRegistering(!registering);
-                setError('');
-              }}
-            >
-              <Text style={[s.link, s.centerText]}>
-                {registering ? t('auth.toSignIn') : t('auth.toRegister')}
-              </Text>
-            </Pressable>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
   );
 }
 function Dashboard({ onSignOut }: { onSignOut: () => void }) {
@@ -1936,7 +1868,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
                       ))}
                     </View>
                     {wallet.users
-                      ?.filter(u => u.id === userId && u.email)
+                      ?.filter(u => u.id === userId && (u.email || u.phone))
                       .map(u => (
                         <Text key={u.id} selectable style={s.body}>
                           {[u.name, u.email, u.phone]
@@ -1959,6 +1891,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
                     busy={busy}
                     mutate={mutate}
                   />
+                  <AdminExchange fx={wallet.fx} busy={busy} mutate={mutate} />
                   <View style={s.card}>
                     <View style={s.between}>
                       <Text style={s.section}>{t('admin.tradeReturn')}</Text>
@@ -2303,12 +2236,14 @@ export default function App() {
           ) : (
             <SignIn
               notice={notice}
-              onSignIn={next => {
+              request={request}
+              onSignIn={(next, remember) => {
                 sessionToken = next.token;
                 setSession(next);
-                saveSession(next).catch(() =>
-                  Alert.alert(t('auth.notSaved'), t('auth.notSavedBody')),
-                );
+                if (remember)
+                  saveSession(next).catch(() =>
+                    Alert.alert(t('auth.notSaved'), t('auth.notSavedBody')),
+                  );
               }}
             />
           )}

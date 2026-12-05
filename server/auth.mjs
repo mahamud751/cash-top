@@ -49,29 +49,37 @@ const text = value => (typeof value === 'string' ? value.trim() : '');
 function check(valid, message) {
   if (!valid) throw new HttpError(400, message);
 }
+const normalizeIdentifier = value =>
+  text(value)
+    .toUpperCase()
+    .replace(/[০-৯]/g, digit => String('০১২৩৪৫৬৭৮৯'.indexOf(digit)));
+function loginName(value) {
+  const id = normalizeIdentifier(value);
+  return id.startsWith('ID-') ? id : id.replace(/[\s()-]/g, '');
+}
 function profile(data, email) {
   const name = text(data.name).replace(/\s+/g, ' ');
-  const phone = text(data.phone).replace(/[\s()-]/g, '');
+  const phone = loginName(data.phone);
   check(
     name.length >= 1 && name.length <= 80 && !/\p{Cc}/u.test(name),
     'Enter a name of 1 to 80 characters',
   );
   check(
-    email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email),
+    !email || (email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)),
     'Enter a valid email',
   );
   check(
-    /^\+?\d{7,15}$/.test(phone),
-    'Enter a valid phone number of 7 to 15 digits',
+    /^(?:\+?\d{7,15}|ID-\d{4,16})$/.test(phone),
+    'Enter a valid mobile number or user ID',
   );
   return { name, phone };
 }
 function checkPassword(password) {
   check(
     typeof password === 'string' &&
-      password.length >= 8 &&
+      password.length >= 6 &&
       password.length <= 128,
-    'Use a password of 8 to 128 characters',
+    'Use a password of 6 to 128 characters',
   );
 }
 const digest = token => createHash('sha256').update(token).digest('hex');
@@ -80,7 +88,7 @@ const bearer = req =>
 
 export function createAuth(db, take) {
   db.exec(`CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    id INTEGER PRIMARY KEY, email TEXT UNIQUE COLLATE NOCASE,
     name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '',
     salt TEXT NOT NULL, hash TEXT NOT NULL, time INTEGER NOT NULL
   ); CREATE TABLE IF NOT EXISTS sessions (
@@ -102,6 +110,49 @@ export function createAuth(db, take) {
       db.exec(
         `ALTER TABLE users ADD COLUMN ${name} INTEGER NOT NULL DEFAULT 0`,
       );
+  // Older databases required an email. Keep account IDs and session references intact.
+  if (
+    db
+      .prepare('PRAGMA table_info(users)')
+      .all()
+      .find(c => c.name === 'email').notnull
+  ) {
+    db.exec(`PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE;
+      CREATE TABLE migrated_users (
+        id INTEGER PRIMARY KEY, email TEXT UNIQUE COLLATE NOCASE,
+        name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '',
+        salt TEXT NOT NULL, hash TEXT NOT NULL, time INTEGER NOT NULL,
+        blocked INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0,
+        admin INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO migrated_users SELECT id,email,name,phone,salt,hash,time,blocked,deleted,admin FROM users;
+      DROP TABLE users; ALTER TABLE migrated_users RENAME TO users;
+      COMMIT; PRAGMA foreign_keys=ON;`);
+  }
+  if (!columns.includes('referral'))
+    db.exec("ALTER TABLE users ADD COLUMN referral TEXT NOT NULL DEFAULT ''");
+  db.exec('CREATE INDEX IF NOT EXISTS users_phone ON users(phone)');
+  const byPhone = db.prepare(
+    'SELECT * FROM users WHERE phone=? AND deleted=0 LIMIT 2',
+  );
+  function checkIdentifier(phone, id = 0) {
+    if (
+      db
+        .prepare(
+          'SELECT id FROM users WHERE (phone=? OR email=?) AND id<>? AND deleted=0',
+        )
+        .get(phone, phone, id)
+    )
+      throw new HttpError(
+        409,
+        'Mobile number or user ID is already registered',
+      );
+  }
+  function referral(value) {
+    const code = text(value).toUpperCase();
+    check(['TVP-2026', 'GOLD100'].includes(code), 'Invalid referral code');
+    return code;
+  }
   const find = db.prepare('SELECT * FROM users WHERE email=?');
 
   function startSession(user) {
@@ -112,7 +163,7 @@ export function createAuth(db, take) {
       user.id,
       Date.now() + sessionLife,
     );
-    return { token, email: user.email };
+    return { token, email: user.email || user.phone };
   }
 
   return {
@@ -142,6 +193,11 @@ export function createAuth(db, take) {
         .prepare('SELECT email FROM users WHERE id=?')
         .get(user.id);
       const { name, phone } = profile(data, email);
+      if (
+        phone !==
+        db.prepare('SELECT phone FROM users WHERE id=?').get(user.id).phone
+      )
+        checkIdentifier(phone, user.id);
       db.prepare('UPDATE users SET name=?, phone=? WHERE id=?').run(
         name,
         phone,
@@ -202,11 +258,13 @@ export function createAuth(db, take) {
       if (data.action === 'update') {
         const email = text(data.email).toLowerCase();
         const { name, phone } = profile(data, email);
+        if (row.phone !== phone) checkIdentifier(phone, user.id);
         const owner = find.get(email);
         if (owner && owner.id !== user.id)
           throw new HttpError(409, 'Email is already registered');
         label = 'User details changed';
-        apply = () => set('name=?, email=?, phone=?', name, email, phone);
+        apply = () =>
+          set('name=?, email=?, phone=?', name, email || null, phone);
       } else if (data.action === 'password') {
         checkPassword(data.password);
         const salt = randomBytes(16).toString('hex');
@@ -255,30 +313,55 @@ export function createAuth(db, take) {
       db.exec('COMMIT');
     },
     async enter(route, data, address) {
+      if (route === '/auth/referral') return { code: referral(data.code) };
+      const demo = route === '/auth/demo';
+      if (demo) {
+        const preview = data.registration === true;
+        data = {
+          name: 'ডেমো ব্যবহারকারী',
+          phone: 'ID-' + randomBytes(6).readUIntBE(0, 6),
+          password: randomBytes(12).toString('hex'),
+        };
+        if (preview) return { identifier: data.phone, password: data.password };
+      }
       const email = text(data.email).toLowerCase();
       const password = data.password;
-      check(email && email.length <= 254, 'Enter your email');
       checkPassword(password);
-      if (route === '/auth/register') {
+      if (demo || route === '/auth/register') {
         const { name, phone } = profile(data, email);
-        take('register:' + address, 10, 60 * minute);
-        if (find.get(email))
+        const code = text(data.referral) ? referral(data.referral) : '';
+        if (email && find.get(email))
           throw new HttpError(409, 'Email is already registered');
+        checkIdentifier(phone);
+        take('register:' + address, 10, 60 * minute);
         const salt = randomBytes(16).toString('hex');
         const hash = (await derive(password, salt, 64)).toString('hex');
+        checkIdentifier(phone);
         const result = db
           .prepare(
-            `INSERT INTO users(email,name,phone,salt,hash,time) VALUES(?,?,?,?,?,?)
-             ON CONFLICT DO NOTHING`,
+            'INSERT INTO users(email,name,phone,salt,hash,time,referral) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING',
           )
-          .run(email, name, phone, salt, hash, Date.now());
+          .run(email || null, name, phone, salt, hash, Date.now(), code);
         if (!result.changes)
           throw new HttpError(409, 'Email is already registered');
-        return startSession({ id: Number(result.lastInsertRowid), email });
+        return demo
+          ? { identifier: phone, password }
+          : startSession({ id: Number(result.lastInsertRowid), email, phone });
       }
+      const identifier = text(data.identifier || email).toLowerCase();
+      check(
+        identifier && identifier.length <= 254,
+        'Enter your mobile number or user ID',
+      );
       const refundAddress = take('login-ip:' + address, 20, 15 * minute);
-      const refundUser = take('login-user:' + email, 10, 15 * minute);
-      const user = find.get(email);
+      const refundUser = take(
+        'login-user:' +
+          (identifier.includes('@') ? identifier : loginName(identifier)),
+        10,
+        15 * minute,
+      );
+      const matches = byPhone.all(loginName(identifier));
+      const user = find.get(identifier) || (matches.length === 1 && matches[0]);
       // Derive even for unknown users so response time does not reveal them.
       const actual = await derive(password, user?.salt ?? 'unknown', 64);
       const expected = user ? Buffer.from(user.hash, 'hex') : Buffer.alloc(64);

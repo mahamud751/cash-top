@@ -5,7 +5,7 @@ const dialog = document.getElementById('dialog');
 const toastBox = document.getElementById('toast');
 const currencies = ['BDT', 'USDT', 'INR'];
 const digits = { BDT: 2, USDT: 6, INR: 2 };
-const symbols = { BDT: '৳', USDT: 'USDT ', INR: '₹' };
+const symbols = { BDT: '৳', USDT: '$', INR: '₹' };
 const pages = {
   overview: 'Overview',
   users: 'Users',
@@ -39,6 +39,55 @@ const token = () =>
   Date.now().toString(36) +
   '-' +
   crypto.getRandomValues(new Uint32Array(3)).join('-');
+// Exchange rates are stored as units per USDT, times 10000.
+function exchangeForm() {
+  const codes = ['BDT', 'INR'];
+  const inputs = Object.fromEntries(
+    codes.map(code => [
+      code,
+      h('input', {
+        value: data.fx?.[code] ? String(data.fx[code] / 10000) : '',
+        inputmode: 'decimal',
+      }),
+    ]),
+  );
+  const error = h('div', { class: 'error', role: 'alert' });
+  return h(
+    'form',
+    {
+      class: 'card',
+      onsubmit: async e => {
+        e.preventDefault();
+        error.textContent = '';
+        const fx = {};
+        for (const code of codes) {
+          const text = inputs[code].value.trim();
+          if (!/^\d+(\.\d{1,4})?$/.test(text) || Number(text) <= 0)
+            return (error.textContent =
+              'Enter a positive rate with up to four decimals.');
+          fx[code] = Math.round(Number(text) * 10000);
+        }
+        try {
+          await call('/admin/fx', { fx, requestId: token() });
+          toast('Exchange rate updated');
+          await reload();
+          render();
+        } catch (err) {
+          error.textContent = err.message;
+        }
+      },
+    },
+    h('h2', {}, 'Exchange rate'),
+    h(
+      'p',
+      { class: 'muted' },
+      'Dashboard totals from every wallet are converted with these rates.',
+    ),
+    codes.map(code => field(`1 USDT = … ${code}`, inputs[code])),
+    error,
+    h('button', { class: 'primary' }, 'Save exchange rate'),
+  );
+}
 function plain(amount, code) {
   const text = String(Math.abs(amount)).padStart(digits[code] + 1, '0');
   const fraction = text.slice(-digits[code]).replace(/0+$/, '');
@@ -553,6 +602,7 @@ const views = {
           error,
           h('button', { class: 'primary' }, 'Save rate'),
         ),
+        exchangeForm(),
       ),
     ];
   },

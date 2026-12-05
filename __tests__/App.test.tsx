@@ -12,6 +12,7 @@ jest.mock('react-native-safe-area-context', () => ({
 
 jest.mock('../src/Visuals', () => ({
   CardGradient: () => null,
+  ProviderIcon: () => null,
   CandleChart: () => null,
   Chart: () => null,
   Icon: () => null,
@@ -52,7 +53,7 @@ async function signIn(app: Renderer.ReactTestRenderer) {
   });
   let button = app.root
     .findAllByType(Text)
-    .find(node => node.props.children === 'Continue')!.parent;
+    .find(node => node.props.children === 'লগইন করুন')!.parent;
   while (button && !button.props.onPress) button = button.parent;
   await act(async () => {
     button!.props.onPress();
@@ -191,7 +192,7 @@ test('refreshes shared settings in the foreground and switches currency ledgers'
     await act(async () => {
       button!.props.onPress();
     });
-    expect(labels()).toContain('USDT 1.054321');
+    expect(labels()).toContain('$1.054321');
     expect(labels()).not.toContain('৳500');
     await act(async () => {
       app.root
@@ -263,7 +264,7 @@ test.each(['sign out', 'expiry'])(
           button!.props.onPress();
         });
       }
-      expect(find('Continue')).toBeTruthy();
+      expect(find('লগইন করুন')).toBeTruthy();
       expect(mockStore.saved).toBe(false);
     } finally {
       await act(async () => {
@@ -325,6 +326,7 @@ test('account creation sends name, email, phone and password', async () => {
   const press = async (label: string) => {
     let button = app.root
       .findAllByType(Text)
+      .reverse()
       .find(node => node.props.children === label)!.parent;
     while (button && !button.props.onPress) button = button.parent;
     await act(async () => {
@@ -332,10 +334,12 @@ test('account creation sends name, email, phone and password', async () => {
     });
   };
   const account = {
-    Name: 'Demo User',
-    Email: 'demo@example.com',
-    Phone: '01700000000',
-    Password: 'long password',
+    'পূর্ণ নাম': 'Demo User',
+    'মোবাইল নম্বর বা ইউজার আইডি': '01700000000',
+    'ইমেইল (ঐচ্ছিক)': 'demo@example.com',
+    পাসওয়ার্ড: 'long password',
+    'পাসওয়ার্ড নিশ্চিত করুন': 'long password',
+    'রেফারেল কোড': 'TVP-2026',
   };
   try {
     await act(async () => {
@@ -345,8 +349,8 @@ test('account creation sends name, email, phone and password', async () => {
       app.root
         .findAllByType(TextInput)
         .map(input => input.props.accessibilityLabel);
-    expect(fields()).toEqual(['Email', 'Password']);
-    await press('New here? Create an account');
+    expect(fields()).toEqual(['ইউজার আইডি বা মোবাইল নম্বর', 'পাসওয়ার্ড']);
+    await press('নতুন অ্যাকাউন্ট খুলুন (রেজিস্ট্রেশন)');
     expect(fields()).toEqual(Object.keys(account));
     await act(async () => {
       for (const input of app.root.findAllByType(TextInput))
@@ -354,18 +358,19 @@ test('account creation sends name, email, phone and password', async () => {
           account[input.props.accessibilityLabel as keyof typeof account],
         );
     });
-    await press('Create demo account');
+    await press('নতুন অ্যাকাউন্ট খুলুন');
     const [url, options] = fetchMock.mock.calls[0];
     expect(url).toMatch(/\/auth\/register$/);
     expect(JSON.parse(options.body)).toEqual({
-      name: account.Name,
-      email: account.Email,
-      phone: account.Phone,
-      password: account.Password,
+      name: account['পূর্ণ নাম'],
+      email: account['ইমেইল (ঐচ্ছিক)'],
+      phone: account['মোবাইল নম্বর বা ইউজার আইডি'],
+      referral: account['রেফারেল কোড'],
+      password: account['পাসওয়ার্ড'],
     });
     expect(
       app.root.findAllByType(Text).map(node => node.props.children),
-    ).toContain('Email is already registered');
+    ).toContain('এই ইমেইল দিয়ে ইতিমধ্যে অ্যাকাউন্ট খোলা হয়েছে।');
   } finally {
     await act(async () => {
       app?.unmount();
