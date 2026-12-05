@@ -78,7 +78,7 @@ export function DashboardOverview({
     profit = 0,
     loss = 0,
     previousIncome = 0;
-  const events = wallet.dashboardEvents ?? wallet.events;
+  const events = wallet.events;
   const reversed = new Set(events.map(e => e.reverses));
   const entries = events.filter(
     e => !e.reverses && !reversed.has(e.id) && e.status === 'completed',

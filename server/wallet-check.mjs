@@ -116,15 +116,17 @@ test('wallet operations maintain balances and enforce admin access', () =>
     );
   }));
 
-test('admin settings, accounting and reversals work across independent currency ledgers', () =>
+test('admin settings, accounting and reversals work in one wallet across currencies', () =>
   withWallet(async call => {
     const key = 'demo-test';
     const opening = (await call('/wallet'))[1];
     const admin = (route, body) => call(`/admin/${route}`, body, key);
     const wallet = async currency =>
       (await call(`/wallet?currency=${currency}`))[1];
-    assert.equal((await wallet('USDT')).balance, 0);
-    assert.equal((await wallet('INR')).balance, 0);
+    // 1 USDT = 100 BDT = 50 INR; the opening ৳12,450 is in BDT.
+    await admin('fx', { fx: { BDT: 1000000, INR: 500000 } });
+    assert.equal((await wallet('USDT')).balance, 124500000);
+    assert.equal((await wallet('INR')).balance, 622500);
     assert.equal((await call('/wallet?currency=USD'))[0], 400);
     assert.equal((await call('/admin/audit'))[0], 403);
 
@@ -187,7 +189,8 @@ test('admin settings, accounting and reversals work across independent currency 
     assert.equal((await call('/admin/entry', income))[0], 403);
     const [, withIncome] = await admin('entry', income);
     const incomeId = withIncome.events[0].id;
-    assert.equal(withIncome.netProfit, 300000);
+    // ৳450 opening income is $4.50, plus $0.30.
+    assert.equal(withIncome.netProfit, 4800000);
     assert.equal(
       (await admin('entry', income))[1].events.length,
       withIncome.events.length,
@@ -212,7 +215,7 @@ test('admin settings, accounting and reversals work across independent currency 
       amount: 100000,
       note: 'Service fee',
     });
-    assert.equal(expense.netProfit, 262500);
+    assert.equal(expense.netProfit, 4762500);
     const [, adjusted] = await admin('entry', {
       currency: 'USDT',
       kind: 'adjustment',
@@ -220,36 +223,32 @@ test('admin settings, accounting and reversals work across independent currency 
       note: 'Balance correction',
     });
     assert.equal(adjusted.netProfit, expense.netProfit);
-    assert.equal(adjusted.balance, 1312500);
+    // ৳12,450 + $1.3125 in USDT entries + ₹500.
+    assert.equal(adjusted.balance, 124500000 + 1312500 + 10000000);
     assert.equal(
       (
         await admin('entry', {
           currency: 'USDT',
           kind: 'expense',
-          amount: 2000000,
+          amount: 200000000,
           note: 'Over balance',
         })
       )[0],
       400,
     );
-    assert.equal(
-      (
-        await admin('reverse', {
-          currency: 'INR',
-          id: incomeId,
-          note: 'Different wallet',
-        })
-      )[0],
-      400,
-    );
+    // Reversing from the INR view offsets the entry in its own currency.
     const [, reversed] = await admin('reverse', {
-      currency: 'USDT',
+      currency: 'INR',
       id: incomeId,
       note: 'Duplicate income',
     });
-    assert.equal(reversed.netProfit, -37500);
     assert.equal(reversed.events[0].reverses, incomeId);
-    assert.equal(reversed.events.find(e => e.id === incomeId).amount, 300000);
+    assert.deepEqual(reversed.events[0].original, {
+      amount: -300000,
+      currency: 'USDT',
+    });
+    assert.equal(reversed.events.find(e => e.id === incomeId).amount, 1500);
+    assert.equal((await wallet('USDT')).netProfit, 4462500);
     assert.equal(
       (
         await admin('reverse', {
@@ -260,8 +259,8 @@ test('admin settings, accounting and reversals work across independent currency 
       )[0],
       400,
     );
-    assert.equal((await wallet('BDT')).balance, opening.balance);
-    assert.equal((await wallet('INR')).balance, 50000);
+    assert.equal((await wallet('BDT')).balance, 1355125);
+    assert.equal((await wallet('INR')).balance, 677563);
     assert.equal((await wallet('USDT')).events[0].note, undefined);
     assert.equal(
       (await admin('audit'))[1].audit[0].action,
@@ -706,29 +705,49 @@ test('ID registration, referral verification and demo credentials work without e
     );
   }));
 
-test('dashboard shows every wallet in the chosen currency at the admin rate', () =>
+test('one wallet: money added in one currency can be spent in another', () =>
   withWallet(async call => {
-    // The opening income of ৳450.00 is in the BDT wallet.
-    const amounts = async code =>
-      (await call(`/wallet?currency=${code}`))[1].dashboardEvents
-        .filter(e => e.kind === 'income')
-        .map(e => e.amount);
-    assert.deepEqual(await amounts('BDT'), [45000]);
+    const fx = { fx: { BDT: 1000000, INR: 900000 } };
+    assert.equal((await call('/admin/fx', fx))[0], 403);
     assert.equal(
-      (await call('/admin/fx', { fx: { BDT: 1000000, INR: 900000 } }))[0],
-      403,
-    );
-    assert.equal(
-      (
-        await call('/admin/fx', { fx: { BDT: 0, INR: 900000 } }, 'demo-test')
-      )[0],
+      (await call('/admin/fx', { fx: { BDT: 0, INR: 1 } }, 'demo-test'))[0],
       400,
     );
-    await call('/admin/fx', { fx: { BDT: 1000000, INR: 900000 } }, 'demo-test');
-    // 1 USDT = 100 BDT = 90 INR, so ৳450 is $4.5 and ₹405.
-    assert.deepEqual(await amounts('USDT'), [4500000]);
-    assert.deepEqual(await amounts('INR'), [40500]);
-    const wallet = (await call('/wallet?currency=USDT'))[1];
-    assert.equal(wallet.balance, 0);
-    assert.equal(wallet.fx.BDT, 1000000);
+    await call('/admin/fx', fx, 'demo-test');
+    // ৳12,450 in BDT is $124.50 and ₹11,205 at 1 USDT = 100 BDT = 90 INR.
+    const usdt = (await call('/wallet?currency=USDT'))[1];
+    assert.equal(usdt.balance, 124500000);
+    assert.equal(usdt.fx.BDT, 1000000);
+    assert.equal((await call('/wallet?currency=INR'))[1].balance, 1120500);
+    // Withdraw $100 of the BDT money, then the rest is ৳2,450.
+    const w = (
+      await call('/withdraw', { currency: 'USDT', amount: 100000000 })
+    )[1];
+    assert.equal(w.balance, 24500000);
+    assert.deepEqual(w.events[0].original, {
+      amount: 100000000,
+      currency: 'USDT',
+    });
+    assert.equal((await call('/wallet'))[1].balance, 245000);
+    // The admin approves it while looking at the BDT view.
+    assert.equal(
+      (
+        await call(
+          '/admin/review',
+          { id: w.events[0].id, status: 'approved' },
+          'demo-test',
+        )
+      )[0],
+      200,
+    );
+    assert.equal(
+      (await call('/withdraw', { currency: 'INR', amount: 220600 }))[0],
+      400,
+    );
+    assert.equal(
+      (await call('/withdraw', { currency: 'INR', amount: 220500 }))[0],
+      200,
+    );
+    for (const code of ['BDT', 'USDT', 'INR'])
+      assert.equal((await call(`/wallet?currency=${code}`))[1].balance, 0);
   }));

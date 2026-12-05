@@ -81,7 +81,7 @@ function exchangeForm() {
     h(
       'p',
       { class: 'muted' },
-      'Dashboard totals from every wallet are converted with these rates.',
+      'Each user has one wallet. Deposits, withdrawals and trades in any currency are converted with these rates.',
     ),
     codes.map(code => field(`1 USDT = … ${code}`, inputs[code])),
     error,

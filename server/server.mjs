@@ -85,9 +85,6 @@ if (!db.prepare('SELECT id FROM config').get()) {
 const insertEvent =
   db.prepare(`INSERT INTO events(kind,amount,stake,rate,status,time,currency,note,reverses,user_id)
   VALUES(?,?,?,?,?,?,?,?,?,?)`);
-const readEvents = db.prepare(
-  'SELECT * FROM events WHERE user_id=? AND currency=? ORDER BY id DESC',
-);
 const addAudit = db.prepare(
   'INSERT INTO admin_audit(time,action,currency,detail) VALUES(?,?,?,?)',
 );
@@ -244,18 +241,35 @@ function convert(amount, from, to, fx) {
 const readUserEvents = db.prepare(
   'SELECT * FROM events WHERE user_id=? ORDER BY id DESC',
 );
+// Each user has one wallet. Entries keep the currency they were made in and
+// are shown, and added up, in whichever currency is chosen, at the admin rate.
+function walletTotals(events, currency, fx) {
+  const sums = {};
+  for (const code of currencies) {
+    const ledger = events.filter(event => event.currency === code);
+    if (!ledger.length) continue;
+    for (const [key, value] of Object.entries(totals(ledger)))
+      sums[key] = (sums[key] ?? 0) + convert(value, code, currency, fx);
+  }
+  const result = totals([]);
+  for (const key of Object.keys(result)) result[key] = sums[key] ?? 0;
+  // Converting each ledger separately can leave a rounding remainder.
+  if (result.balance < 0 && result.balance >= -currencies.length)
+    result.balance = 0;
+  return result;
+}
 function state(currency, user) {
-  const events = readEvents.all(user.id, currency);
   const fx = readFx();
-  // The dashboard shows every wallet of the user in the chosen currency.
-  const dashboardEvents = readUserEvents.all(user.id).map(event => ({
+  const stored = readUserEvents.all(user.id);
+  const events = stored.map(event => ({
     ...event,
     amount: convert(event.amount, event.currency, currency, fx),
     stake: convert(event.stake, event.currency, currency, fx),
+    original: { amount: event.amount, currency: event.currency },
   }));
   const account = auth.account(user.id) ?? { email: '', phone: '', admin: 0 };
   return {
-    ...totals(events),
+    ...walletTotals(stored, currency, fx),
     currency,
     userId: user.id,
     name: user.name,
@@ -266,7 +280,6 @@ function state(currency, user) {
     photo: readPhoto.get(user.id)?.url ?? '',
     trader: readDesk.get(currency),
     events,
-    dashboardEvents,
     fx,
     settings: JSON.parse(
       db.prepare('SELECT data FROM settings WHERE id=1').get().data,
@@ -291,7 +304,6 @@ function walletResponse(wallet, admin) {
   return {
     ...wallet,
     events: wallet.events.map(({ note, ...entry }) => entry),
-    dashboardEvents: wallet.dashboardEvents.map(({ note, ...entry }) => entry),
   };
 }
 
@@ -316,11 +328,11 @@ function overview() {
       )
       .all(),
   ];
+  const fx = readFx();
   const groups = new Map();
   for (const event of readAllEvents.all()) {
-    const group = `${event.user_id}:${event.currency}`;
-    if (!groups.has(group)) groups.set(group, []);
-    groups.get(group).push(event);
+    if (!groups.has(event.user_id)) groups.set(event.user_id, []);
+    groups.get(event.user_id).push(event);
   }
   return {
     users: users.map(user => ({
@@ -328,13 +340,13 @@ function overview() {
       wallets: Object.fromEntries(
         currencies.map(code => [
           code,
-          totals(groups.get(`${user.id}:${code}`) ?? []),
+          walletTotals(groups.get(user.id) ?? [], code, fx),
         ]),
       ),
     })),
     pending: readPending.all(),
     audit: readAudit.all(),
-    fx: readFx(),
+    fx,
     settings: JSON.parse(
       db.prepare('SELECT data FROM settings WHERE id=1').get().data,
     ),
@@ -554,7 +566,7 @@ const server = http.createServer(async (req, res) => {
         options.rate ?? 0,
         status,
         time,
-        currency,
+        options.currency ?? currency,
         options.note ?? '',
         options.reverses ?? null,
         user.id,
@@ -683,9 +695,9 @@ const server = http.createServer(async (req, res) => {
       requireValue(Number.isSafeInteger(data.id), 'Invalid transaction');
       const changed = db
         .prepare(
-          "UPDATE events SET status=? WHERE id=? AND user_id=? AND currency=? AND kind='withdraw' AND status='pending'",
+          "UPDATE events SET status=? WHERE id=? AND user_id=? AND kind='withdraw' AND status='pending'",
         )
-        .run(data.status, data.id, user.id, currency).changes;
+        .run(data.status, data.id, user.id).changes;
       requireValue(changed === 1, 'Request already reviewed or unavailable');
       audit('Withdrawal ' + data.status, `Transaction #${data.id}`);
     } else if (route === '/admin/entry' || route === '/admin/reverse') {
@@ -718,10 +730,12 @@ const server = http.createServer(async (req, res) => {
             !s.events.some(event => event.reverses === entry.id),
           'Transaction cannot be reversed',
         );
-        const result = record(entry.kind, -entry.amount, entry.status, {
-          note,
-          reverses: entry.id,
-        });
+        const result = record(
+          entry.kind,
+          -entry.original.amount,
+          entry.status,
+          { note, reverses: entry.id, currency: entry.original.currency },
+        );
         audit(
           'Transaction reversed',
           `#${entry.id} offset by #${result.lastInsertRowid}: ${note}`,

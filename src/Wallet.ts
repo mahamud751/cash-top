@@ -19,6 +19,8 @@ export type Entry = {
   time: number;
   note?: string;
   reverses?: number | null;
+  /** The currency and amount the entry was made in. */
+  original?: { amount: number; currency: Currency };
 };
 export type Settings = {
   name: string;
@@ -36,8 +38,6 @@ export type Wallet = {
   photo?: string;
   trader?: Trader;
   events: Entry[];
-  /** Every wallet of the user, converted into the chosen currency. */
-  dashboardEvents?: Entry[];
   /** Units of each currency one USDT buys, times 10000. */
   fx?: Record<Currency, number>;
   balance: number;
