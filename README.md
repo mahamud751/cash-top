@@ -27,7 +27,7 @@ Behind a reverse proxy that appends the client address to X-Forwarded-For, set C
 
 ## Admin website
 
-Open `/console` on the server (locally http://127.0.0.1:4100/console) and enter the admin key. The console covers users, deposit and withdrawal approvals, the shared trade rate, app settings, support requests, accounting, and the audit log, with CSV export. The administrator creates manager accounts under **Managers and permissions** and assigns which menus and actions each manager can use. Managers use **Manager sign-in** with their email and password. Admins can edit, block, sign out, reset the password of or delete an account. Deleting removes personal details and keeps an anonymous ledger. The key is kept in memory and forgotten when the page reloads. Serve it only over HTTPS and restrict `/console` and `/admin/` at the proxy where possible; the mobile Admin tab also uses `/admin/`.
+Open `/console` on the server (locally http://127.0.0.1:4100/console) and enter the admin key. The console covers users, deposit and withdrawal approvals, the shared trade rate, app settings, support requests, accounting, and the audit log, with CSV export. The administrator creates manager accounts under **Managers and permissions** and assigns which menus and actions each manager can use. Managers use **Manager sign-in** with their email and password. Admins can edit, block, sign out, reset the password of or delete an account. Deleting removes personal details and keeps an anonymous ledger. Console sessions last up to eight hours and survive a page reload. Lock the console or sign out to end the session. Serve it only over HTTPS and restrict `/console` and `/admin/` at the proxy where possible; the mobile Admin tab also uses `/admin/`.
 
 ## Demo controls
 

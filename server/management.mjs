@@ -1,4 +1,10 @@
-import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  randomBytes,
+  scrypt,
+  timingSafeEqual,
+} from 'node:crypto';
 import { promisify } from 'node:util';
 import { HttpError } from './auth.mjs';
 import { requireValue } from './accounting.mjs';
@@ -7,6 +13,40 @@ const derive = promisify(scrypt);
 const digest = token => createHash('sha256').update(token).digest('hex');
 const loginWindow = 15 * 60000;
 const sessionLife = 8 * 3600000;
+
+export function createAdminSessions(db, pin) {
+  db.exec(`CREATE TABLE IF NOT EXISTS admin_sessions (
+    token TEXT PRIMARY KEY, expires INTEGER NOT NULL
+  )`);
+  const add = db.prepare('INSERT INTO admin_sessions VALUES(?,?)');
+  const find = db.prepare(
+    'SELECT 1 FROM admin_sessions WHERE token=? AND expires>?',
+  );
+  const remove = db.prepare('DELETE FROM admin_sessions WHERE token=?');
+  const prune = db.prepare('DELETE FROM admin_sessions WHERE expires<=?');
+  // Tying the digest to the admin key invalidates outstanding tokens on rotation.
+  const hash = token => createHmac('sha256', pin).update(token).digest('hex');
+  return {
+    start() {
+      const token = randomBytes(32).toString('hex');
+      const now = Date.now();
+      prune.run(now);
+      add.run(hash(token), now + sessionLife);
+      return { token: `admin_${token}` };
+    },
+    get(req) {
+      const token = /^Bearer admin_([a-f0-9]{64})$/.exec(
+        req.headers.authorization ?? '',
+      )?.[1];
+      if (!token) return null;
+      const digest = hash(token);
+      return find.get(digest, Date.now()) ? digest : null;
+    },
+    end(token) {
+      remove.run(token);
+    },
+  };
+}
 
 export const permissions = [
   'overview',

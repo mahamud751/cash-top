@@ -1031,3 +1031,23 @@ test('manager permissions scope queues, settings and support across active sessi
     );
     assert.equal((await manager('/admin/overview'))[0], 401);
   }));
+
+test('console sessions authorize admin requests and are revoked on logout', () =>
+  withWallet(async call => {
+    assert.equal((await call('/admin/session', {}, 'bad-key'))[0], 403);
+    const [status, session] = await call('/admin/session', {}, 'demo-test');
+    assert.equal(status, 200);
+    assert.match(session.token, /^admin_[a-f0-9]{64}$/);
+    const admin = (route, body) => call(route, body, '', session.token);
+    const [overviewStatus, overview] = await admin('/admin/overview');
+    assert.equal(overviewStatus, 200);
+    assert.equal(overview.identity, null);
+    assert.equal((await admin('/admin/session', {}))[0], 403);
+    assert.equal((await call('/wallet', undefined, '', session.token))[0], 401);
+    assert.equal((await admin('/admin/logout', {}))[0], 200);
+    assert.equal((await admin('/admin/overview'))[0], 401);
+    assert.equal(
+      (await call('/admin/overview', undefined, 'demo-test'))[0],
+      200,
+    );
+  }));

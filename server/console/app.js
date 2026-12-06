@@ -18,9 +18,9 @@ const pages = {
   managers: 'Managers and permissions',
 };
 const permissionLabels = { ...pages, users: 'Users and wallet accounting' };
-let key = '';
-let managerToken = '';
-const signedIn = () => !!(key || managerToken);
+const sessionKey = 'cash.console.session';
+let consoleSession = '';
+const signedIn = () => !!consoleSession;
 const can = page =>
   !!data && (!data.identity || data.identity.permissions.includes(page));
 let data = null;
@@ -256,36 +256,42 @@ function toast(text) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => (toastBox.textContent = ''), 3500);
 }
-async function call(route, body) {
+function saveSession(token) {
+  consoleSession = token;
+  try {
+    if (token) sessionStorage.setItem(sessionKey, token);
+    else sessionStorage.removeItem(sessionKey);
+  } catch {
+    // Browsers that block session storage can still use the console in memory.
+  }
+}
+async function call(route, body, key) {
+  const session = consoleSession;
   const res = await fetch(route, {
     method: body ? 'POST' : 'GET',
     headers: {
       'Content-Type': 'application/json',
       ...(key ? { 'x-admin-pin': key } : {}),
-      ...(managerToken ? { Authorization: 'Bearer ' + managerToken } : {}),
+      ...(session ? { Authorization: 'Bearer ' + session } : {}),
     },
     body: body && JSON.stringify(body),
+    keepalive: route === '/admin/logout',
   });
   const result = await res.json();
-  if (
-    (res.status === 401 && managerToken) ||
-    (res.status === 403 && result.error === 'Incorrect admin key' && key)
-  )
-    signOut(result.error, !!managerToken);
+  if (res.status === 401 && session && session === consoleSession)
+    signOut(result.error);
   if (!res.ok) throw Error(result.error || 'Request failed');
   return result;
 }
 async function reload() {
-  const credentials = key || managerToken;
+  const session = consoleSession;
   const next = await call('/admin/overview');
-  if (credentials === (key || managerToken)) data = next;
+  if (session === consoleSession) data = next;
 }
-function signOut(message = '', manager = !!managerToken) {
-  if (!message && managerToken) {
-    call('/admin/manager/logout', {}).catch(() => {});
-  }
-  key = '';
-  managerToken = '';
+function signOut(message = '') {
+  const manager = consoleSession.startsWith('manager_');
+  if (!message && signedIn()) call('/admin/logout', {}).catch(() => {});
+  saveSession('');
   data = null;
   if (dialog.open) dialog.close();
   login(message, manager);
@@ -327,20 +333,17 @@ function login(message = '', manager = false) {
             mode.disabled = true;
             error.textContent = '';
             try {
-              if (manager) {
-                const result = await call('/admin/manager/login', {
-                  email: email.value,
-                  password: password.value,
-                });
-                managerToken = result.token;
-              } else {
-                key = password.value;
-              }
+              const session = manager
+                ? await call('/admin/manager/login', {
+                    email: email.value,
+                    password: password.value,
+                  })
+                : await call('/admin/session', {}, password.value);
+              saveSession(session.token);
               await reload();
               if (signedIn()) render();
             } catch (err) {
-              key = '';
-              managerToken = '';
+              saveSession('');
               if (button.isConnected) error.textContent = err.message;
             }
             button.disabled = false;
@@ -1866,7 +1869,7 @@ async function render() {
   );
 }
 addEventListener('hashchange', async () => {
-  if (!signedIn()) return;
+  if (!signedIn() || !data) return;
   if (dialog.open) dialog.close();
   await reload().catch(err => toast(err.message));
   render();
@@ -1874,7 +1877,7 @@ addEventListener('hashchange', async () => {
 // Refresh queues in the background without replacing open forms.
 setInterval(async () => {
   const page = location.hash.slice(1) || 'overview';
-  if (!signedIn() || document.hidden || dialog.open) return;
+  if (!signedIn() || !data || document.hidden || dialog.open) return;
   try {
     const previous = data?.identity?.permissions.join();
     await reload();
@@ -1887,4 +1890,38 @@ setInterval(async () => {
       render();
   } catch {}
 }, 10000);
-login();
+
+async function restoreSession() {
+  app.replaceChildren(
+    h('div', { class: 'login', role: 'status' }, 'Opening console…'),
+  );
+  try {
+    await reload();
+    render();
+  } catch {
+    // An expired session is cleared by call(). A network error can be retried.
+    if (!signedIn()) return;
+    app.replaceChildren(
+      h(
+        'div',
+        { class: 'login' },
+        h(
+          'div',
+          { class: 'card' },
+          h('p', { role: 'alert' }, 'Could not reconnect to the console.'),
+          h('button', { class: 'primary', onclick: restoreSession }, 'Retry'),
+          h('button', { onclick: () => signOut() }, 'Sign out'),
+        ),
+      ),
+    );
+  }
+}
+
+try {
+  const stored = sessionStorage.getItem(sessionKey) ?? '';
+  if (/^(?:admin|manager)_[a-f0-9]{64}$/.test(stored)) consoleSession = stored;
+} catch {
+  // Continue with a new in-memory session.
+}
+if (signedIn()) restoreSession();
+else login();

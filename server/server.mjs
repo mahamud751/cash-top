@@ -18,7 +18,12 @@ import {
   HttpError,
 } from './auth.mjs';
 
-import { createManagement, createSupport, permissions } from './management.mjs';
+import {
+  createAdminSessions,
+  createManagement,
+  createSupport,
+  permissions,
+} from './management.mjs';
 
 const db = new DatabaseSync(process.env.CASH_DB || 'server/cash.sqlite');
 const pin = process.env.CASH_ADMIN_PIN || randomBytes(6).toString('hex');
@@ -92,6 +97,7 @@ const addAudit = db.prepare(
 );
 const readAudit = db.prepare('SELECT * FROM admin_audit ORDER BY id DESC');
 const management = createManagement(db, take, addAudit);
+const adminSessions = createAdminSessions(db, pin);
 const support = createSupport(db);
 const rateDay = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Dhaka',
@@ -594,12 +600,19 @@ const server = http.createServer(async (req, res) => {
     const managerLogin =
       route === '/admin/manager/login' && req.method === 'POST';
     let actor;
+    let adminSession;
     const address = clientAddress(req);
     let sessionUser = admin ? undefined : auth.user(req);
     if (sessionUser) take('user:' + sessionUser.id, 120, 60000);
     else if (!admin) take('ip:' + address, 300, 60000);
     if (admin && !managerLogin) {
       if (
+        !req.headers['x-admin-pin'] &&
+        req.headers.authorization?.startsWith('Bearer admin_')
+      ) {
+        adminSession = adminSessions.get(req);
+        if (!adminSession) throw new HttpError(401, 'Admin session expired');
+      } else if (
         !req.headers['x-admin-pin'] &&
         req.headers.authorization?.startsWith('Bearer manager_')
       ) {
@@ -654,6 +667,18 @@ const server = http.createServer(async (req, res) => {
     if (!admin && !sessionUser) throw new HttpError(401, 'Please sign in');
     if (managerLogin)
       return respond(res, 200, await management.login(data, address));
+    if (adminSession && !adminSessions.get(req))
+      throw new HttpError(401, 'Admin session expired');
+    if (route === '/admin/session' && req.method === 'POST') {
+      if (!req.headers['x-admin-pin'])
+        throw new HttpError(403, 'Enter the admin key to open a session');
+      return respond(res, 200, adminSessions.start());
+    }
+    if (route === '/admin/logout' && req.method === 'POST') {
+      if (actor) management.logout(actor);
+      if (adminSession) adminSessions.end(adminSession);
+      return respond(res, 200, { ok: true });
+    }
     if (actor) {
       actor = management.session(req);
       if (!actor) throw new HttpError(401, 'Manager session expired');
