@@ -102,6 +102,22 @@ const rateDay = new Intl.DateTimeFormat('en-CA', {
 const lastRateChange = db.prepare(
   "SELECT time FROM admin_audit WHERE action='Trade rate changed' ORDER BY id DESC LIMIT 1",
 );
+const readRateChanges = db.prepare(
+  "SELECT time, detail FROM admin_audit WHERE action='Trade rate changed' ORDER BY time DESC, id DESC",
+);
+function rateHistory() {
+  return readRateChanges.all().flatMap(({ time, detail }) => {
+    const change =
+      /^(-?\d+(?:\.\d+)?)% to (-?\d+(?:\.\d+)?)%(?: · by (.+))?$/.exec(detail);
+    if (!change) return [];
+    const [, from, to, actor] = change;
+    const previous = Math.round(Number(from) * 100);
+    const rate = Math.round(Number(to) * 100);
+    return previous === rate
+      ? []
+      : [{ time, previous, rate, actor: actor ?? 'Administrator' }];
+  });
+}
 function rateChangedToday(time = Date.now()) {
   const last = lastRateChange.get();
   return !!last && rateDay.format(last.time) === rateDay.format(time);
@@ -379,6 +395,7 @@ function overview(actor) {
         ? db.prepare('SELECT rate FROM config WHERE id=1').get().rate
         : undefined,
     rateChangedToday: can('trading') && rateChangedToday(),
+    rateHistory: can('trading') ? rateHistory() : undefined,
     managers: actor ? undefined : management.list(),
     support: can('support') ? support.list() : [],
   };

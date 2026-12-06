@@ -827,6 +827,9 @@ test('admin auto trade trades every active wallet once at the demo rate', () =>
 test('saving a rate with apply runs the auto trade at the new rate', () =>
   withWallet(async call => {
     const before = (await call('/wallet'))[1].balance;
+    const overview = async () =>
+      (await call('/admin/overview', undefined, 'demo-test'))[1];
+    assert.deepEqual((await overview()).rateHistory, []);
     const [status, saved] = await call(
       '/admin/rate',
       { rate: 500, apply: true, requestId: 'rate-apply-test-01' },
@@ -848,6 +851,15 @@ test('saving a rate with apply runs the auto trade at the new rate', () =>
       (await call('/admin/rate', { rate: 300 }, 'demo-test'))[0],
       409,
     );
+    const history = (await overview()).rateHistory;
+    assert.equal(history.length, 1);
+    assert.ok(Number.isSafeInteger(history[0].time));
+    assert.deepEqual(history[0], {
+      time: history[0].time,
+      previous: 625,
+      rate: 500,
+      actor: 'Administrator',
+    });
     assert.equal(
       (await call('/wallet'))[1].balance,
       before + Math.round(before * 0.05),
@@ -925,6 +937,7 @@ test('manager permissions scope queues, settings and support across active sessi
     assert.deepEqual(queue.pending, []);
     assert.deepEqual(queue.users, []);
     assert.deepEqual(queue.audit, []);
+    assert.equal(queue.rateHistory, undefined);
     assert.equal(queue.managers, undefined);
     assert.equal((await manager('/admin/managers', grants))[0], 403);
     assert.equal((await manager('/admin/rate', { rate: 500 }))[0], 403);

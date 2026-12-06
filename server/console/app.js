@@ -223,6 +223,17 @@ const when = time =>
     dateStyle: 'medium',
     timeStyle: 'short',
   });
+const rateChangeTime = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Dhaka',
+  dateStyle: 'medium',
+  timeStyle: 'medium',
+});
+const rateChangeDay = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Dhaka',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
 const rateText = r =>
   (r < 0 ? '−' : '+') + (Math.abs(r) / 100).toFixed(2) + '%';
 const titles = {
@@ -503,6 +514,168 @@ function table(columns, rows, empty) {
 }
 const td = (content, num, extra = '') =>
   h('td', { class: (num ? 'num ' : '') + extra }, content);
+
+function rateHistoryTable(changes) {
+  const datedChanges = changes.map(change => {
+    const parts = Object.fromEntries(
+      rateChangeDay
+        .formatToParts(change.time)
+        .map(({ type, value }) => [type, value]),
+    );
+    return {
+      ...change,
+      day: Date.parse(`${parts.year}-${parts.month}-${parts.day}`),
+    };
+  });
+  let page = 1;
+  const results = h('div', { class: 'rate-history-results' });
+  const status = h('span', { class: 'small muted', role: 'status' });
+  const error = h('p', {
+    class: 'error small',
+    id: 'rate-history-date-error',
+    role: 'alert',
+    hidden: true,
+  });
+  const from = h('input', { type: 'date', onchange: resetPage });
+  const to = h('input', { type: 'date', onchange: resetPage });
+  const pageSize = h(
+    'select',
+    { onchange: resetPage },
+    [10, 25, 50].map(size => h('option', { value: size }, size)),
+  );
+  const clear = h(
+    'button',
+    {
+      type: 'button',
+      onclick: () => {
+        from.value = '';
+        to.value = '';
+        resetPage();
+      },
+    },
+    'Clear dates',
+  );
+  const previous = h(
+    'button',
+    {
+      type: 'button',
+      onclick: () => {
+        page--;
+        update();
+      },
+    },
+    'Previous',
+  );
+  const next = h(
+    'button',
+    {
+      type: 'button',
+      onclick: () => {
+        page++;
+        update();
+      },
+    },
+    'Next',
+  );
+
+  function resetPage() {
+    page = 1;
+    update();
+  }
+
+  function update() {
+    const start = from.valueAsNumber;
+    const end = to.valueAsNumber;
+    const invalid = start > end;
+    const hasDates = !!from.value || !!to.value;
+    error.hidden = !invalid;
+    error.textContent = invalid ? 'To date must be on or after From date.' : '';
+    to.setAttribute('aria-invalid', String(invalid));
+    clear.disabled = !hasDates;
+    const filtered = invalid
+      ? []
+      : datedChanges.filter(
+          change =>
+            (!from.value || change.day >= start) &&
+            (!to.value || change.day <= end),
+        );
+    const size = Number(pageSize.value);
+    const pageCount = Math.max(1, Math.ceil(filtered.length / size));
+    page = Math.max(1, Math.min(page, pageCount));
+    const offset = (page - 1) * size;
+    previous.disabled = page <= 1;
+    next.disabled = page >= pageCount;
+    status.textContent = filtered.length
+      ? `Showing ${offset + 1}–${Math.min(offset + size, filtered.length)} of ${
+          filtered.length
+        } · Page ${page} of ${pageCount}`
+      : '0 changes';
+    if (invalid) {
+      results.replaceChildren();
+      return;
+    }
+    results.replaceChildren(
+      table(
+        [
+          ['Changed at (Dhaka time)'],
+          ['Previous rate', 1],
+          ['New rate', 1],
+          ['Changed by'],
+        ],
+        filtered
+          .slice(offset, offset + size)
+          .map(change =>
+            h(
+              'tr',
+              {},
+              td(
+                h(
+                  'time',
+                  { datetime: new Date(change.time).toISOString() },
+                  rateChangeTime.format(change.time),
+                ),
+              ),
+              td(rateText(change.previous), 1),
+              td(h('strong', {}, rateText(change.rate)), 1),
+              td(change.actor),
+            ),
+          ),
+        hasDates
+          ? 'No rate changes in this date range.'
+          : 'No trade rate changes recorded yet.',
+      ),
+    );
+  }
+
+  to.setAttribute('aria-describedby', error.id);
+  update();
+  return h(
+    'section',
+    { class: 'card', 'aria-labelledby': 'rate-history-title' },
+    h('h2', { id: 'rate-history-title' }, 'Daily rate history'),
+    h(
+      'div',
+      { class: 'rate-history-filters' },
+      field('From date', from),
+      field('To date', to),
+      clear,
+    ),
+    error,
+    results,
+    h(
+      'div',
+      { class: 'rate-history-footer' },
+      field('Rows per page', pageSize),
+      status,
+      h(
+        'div',
+        { class: 'row', role: 'group', 'aria-label': 'Rate history pages' },
+        previous,
+        next,
+      ),
+    ),
+  );
+}
 
 function review(item, status) {
   const kind = item.kind === 'deposit' ? 'deposit' : 'withdrawal';
@@ -1093,6 +1266,11 @@ const views = {
           ),
         ),
         exchangeForm(),
+      ),
+      h(
+        'div',
+        { class: 'cols trade-details' },
+        rateHistoryTable(data.rateHistory),
         autoTradeCard(),
       ),
     ];
