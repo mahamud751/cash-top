@@ -66,8 +66,12 @@ async function withWallet(run) {
 test('wallet operations maintain balances and enforce admin access', () =>
   withWallet(async call => {
     assert.equal((await call('/wallet'))[1].balance, 1245000);
-    for (const amount of [50000, 100000, 200000, 300000])
-      assert.equal((await call('/deposit', { amount }))[0], 200);
+    for (const amount of [50000, 100000, 200000, 300000]) {
+      const [status, pending] = await call('/deposit', { amount });
+      assert.equal(status, 200);
+      assert.equal(pending.balance, 1245000);
+      assert.equal(pending.events[0].status, 'pending');
+    }
     assert.equal((await call('/admin/rate', { rate: -500 }))[0], 403);
     assert.equal(
       (await call('/trade', { amount: 100000, rate: 625 }))[1].events[0].amount,
@@ -83,7 +87,8 @@ test('wallet operations maintain balances and enforce admin access', () =>
     for (const status of ['approved', 'declined']) {
       const before = (await call('/wallet'))[1].balance;
       const w = (await call('/withdraw', { amount: 50000 }))[1];
-      assert.equal(w.balance, before - 50000);
+      assert.equal(w.balance, before);
+      assert.equal(w.available, before - 50000);
       const decision = { id: w.events[0].id, status };
       assert.equal(
         (await call('/admin/review', decision, 'demo-test'))[1].balance,
@@ -170,14 +175,23 @@ test('admin settings, accounting and reversals work in one wallet across currenc
       (await call('/deposit', { currency: 'USDT', amount: 5000000 }))[0],
       400,
     );
-    assert.equal(
-      (await call('/deposit', { currency: 'USDT', amount: 1100000 }))[0],
-      200,
-    );
-    assert.equal(
-      (await call('/deposit', { currency: 'INR', amount: 50000 }))[0],
-      200,
-    );
+    for (const [currency, amount] of [
+      ['USDT', 1100000],
+      ['INR', 50000],
+    ]) {
+      const [status, pending] = await call('/deposit', { currency, amount });
+      assert.equal(status, 200);
+      assert.equal(
+        (
+          await admin('review', {
+            id: pending.events[0].id,
+            currency,
+            status: 'approved',
+          })
+        )[0],
+        200,
+      );
+    }
 
     const income = {
       kind: 'income',
@@ -328,11 +342,28 @@ test('accounts isolate wallets and sessions can be ended', () =>
       0,
     );
     const deposit = { amount: 50000, requestId: 'shared-request-001' };
-    assert.equal((await call('/deposit', deposit))[1].balance, 1295000);
+    assert.equal((await call('/deposit', deposit))[1].balance, 1245000);
     // A user cannot reach another wallet by naming it.
+    const [, secondDeposit] = await call(
+      '/deposit',
+      { ...deposit, userId: 1 },
+      '',
+      second.token,
+    );
+    assert.equal(secondDeposit.balance, 0);
+    assert.equal(secondDeposit.userId, 2);
     assert.equal(
-      (await call('/deposit', { ...deposit, userId: 1 }, '', second.token))[1]
-        .balance,
+      (
+        await call(
+          '/admin/review',
+          {
+            id: secondDeposit.events[0].id,
+            userId: 2,
+            status: 'approved',
+          },
+          'demo-test',
+        )
+      )[1].balance,
       50000,
     );
     const [, peek] = await call(
@@ -428,7 +459,26 @@ test('the admin console is served and manages accounts', () =>
     let [, session] = await call('/auth/register', account);
     const status = async () =>
       (await call('/wallet', undefined, '', session.token))[0];
-    await call('/deposit', { amount: 50000 }, '', session.token);
+    const [, pending] = await call(
+      '/deposit',
+      { amount: 50000 },
+      '',
+      session.token,
+    );
+    assert.equal(
+      (
+        await call(
+          '/admin/review',
+          {
+            id: pending.events[0].id,
+            userId: 2,
+            status: 'approved',
+          },
+          key,
+        )
+      )[0],
+      200,
+    );
     await call('/withdraw', { amount: 10000 }, '', session.token);
     const view = async () =>
       (
@@ -439,7 +489,7 @@ test('the admin console is served and manages accounts', () =>
     let overview = await view();
     assert.equal(overview.pending[0].user_id, 2);
     const listed = overview.users.find(u => u.id === 2);
-    assert.equal(listed.wallets.BDT.balance, 40000);
+    assert.equal(listed.wallets.BDT.balance, 50000);
     assert.equal(listed.hash ?? listed.salt, undefined);
     assert.equal((await manage('block'))[0], 200);
     assert.equal(await status(), 401);
@@ -478,7 +528,7 @@ test('the admin console is served and manages accounts', () =>
     assert.ok(!JSON.stringify(overview).includes('Renamed'));
     assert.equal(
       overview.users.find(u => u.id === 2).wallets.BDT.balance,
-      40000,
+      50000,
     );
     assert.equal(overview.audit[0].action, 'User deleted');
     assert.ok(!JSON.stringify(overview.audit).includes('secret'));
@@ -723,12 +773,13 @@ test('one wallet: money added in one currency can be spent in another', () =>
     const w = (
       await call('/withdraw', { currency: 'USDT', amount: 100000000 })
     )[1];
-    assert.equal(w.balance, 24500000);
+    assert.equal(w.balance, 124500000);
+    assert.equal(w.available, 24500000);
     assert.deepEqual(w.events[0].original, {
       amount: 100000000,
       currency: 'USDT',
     });
-    assert.equal((await call('/wallet'))[1].balance, 245000);
+    assert.equal((await call('/wallet'))[1].available, 245000);
     // The admin approves it while looking at the BDT view.
     assert.equal(
       (
@@ -749,5 +800,221 @@ test('one wallet: money added in one currency can be spent in another', () =>
       200,
     );
     for (const code of ['BDT', 'USDT', 'INR'])
-      assert.equal((await call(`/wallet?currency=${code}`))[1].balance, 0);
+      assert.equal((await call(`/wallet?currency=${code}`))[1].available, 0);
+  }));
+
+test('admin auto trade trades every active wallet once at the demo rate', () =>
+  withWallet(async call => {
+    const before = (await call('/wallet'))[1].balance;
+    await call('/admin/rate', { rate: 200 }, 'demo-test');
+    const run = { requestId: 'auto-trade-test-001' };
+    assert.equal((await call('/admin/autotrade', run))[0], 403);
+    const [status, result] = await call('/admin/autotrade', run, 'demo-test');
+    assert.equal(status, 200);
+    assert.ok(result.autoTrade.users >= 1);
+    // 2% of the user's whole balance is added as one demo trade.
+    const wallet = (await call('/wallet'))[1];
+    assert.equal(wallet.balance, before + Math.round(before * 0.02));
+    assert.equal(wallet.events[0].kind, 'trade');
+    assert.equal(wallet.events[0].note, undefined);
+    // Sending the same request again does not trade twice.
+    await call('/admin/autotrade', run, 'demo-test');
+    assert.equal((await call('/wallet'))[1].balance, wallet.balance);
+    assert.equal((await call('/admin/rate', { rate: 0 }, 'demo-test'))[0], 409);
+    assert.equal((await call('/wallet'))[1].rate, 200);
+  }));
+
+test('saving a rate with apply runs the auto trade at the new rate', () =>
+  withWallet(async call => {
+    const before = (await call('/wallet'))[1].balance;
+    const [status, saved] = await call(
+      '/admin/rate',
+      { rate: 500, apply: true, requestId: 'rate-apply-test-01' },
+      'demo-test',
+    );
+    assert.equal(status, 200);
+    assert.ok(saved.autoTrade.users >= 1);
+    assert.equal(
+      (await call('/wallet'))[1].balance,
+      before + Math.round(before * 0.05),
+    );
+    const [, replay] = await call(
+      '/admin/rate',
+      { rate: 500, apply: true, requestId: 'rate-apply-test-01' },
+      'demo-test',
+    );
+    assert.deepEqual(replay.autoTrade, saved.autoTrade);
+    assert.equal(
+      (await call('/admin/rate', { rate: 300 }, 'demo-test'))[0],
+      409,
+    );
+    assert.equal(
+      (await call('/wallet'))[1].balance,
+      before + Math.round(before * 0.05),
+    );
+  }));
+
+test('deposit and withdrawal decisions change posted balances exactly once', () =>
+  withWallet(async call => {
+    const pending = async (route, amount) => {
+      const [code, wallet] = await call(route, { amount });
+      assert.equal(code, 200);
+      assert.equal(wallet.events[0].status, 'pending');
+      return wallet;
+    };
+    const review = (wallet, status) =>
+      call('/admin/review', { id: wallet.events[0].id, status }, 'demo-test');
+    const starting = (await call('/wallet'))[1].balance;
+    const deposit = await pending('/deposit', 50000);
+    const cashOut = await pending('/withdraw', 50000);
+    assert.equal(deposit.balance, starting);
+    assert.equal(deposit.deposit, 1200000);
+    assert.equal(cashOut.balance, starting);
+    assert.equal(cashOut.available, starting - 50000);
+    assert.equal((await call('/withdraw', { amount: starting }))[0], 400);
+    assert.equal((await review(cashOut, 'declined'))[1].available, starting);
+
+    const approvals = await Promise.all([
+      review(deposit, 'approved'),
+      review(deposit, 'approved'),
+    ]);
+    assert.deepEqual(approvals.map(([code]) => code).sort(), [200, 400]);
+    assert.equal((await call('/wallet'))[1].balance, starting + 50000);
+    assert.equal(
+      (await review(await pending('/deposit', 100000), 'declined'))[1].balance,
+      starting + 50000,
+    );
+    assert.equal(
+      (await review(await pending('/withdraw', 50000), 'approved'))[1].balance,
+      starting,
+    );
+  }));
+
+test('manager permissions scope queues, settings and support across active sessions', () =>
+  withWallet(async call => {
+    const root = (route, body) => call(route, body, 'demo-test');
+    const credentials = {
+      email: 'desk-manager@example.com',
+      password: 'test only password',
+    };
+    const grants = {
+      ...credentials,
+      active: true,
+      permissions: ['deposits', 'settings', 'support'],
+    };
+    assert.equal((await root('/admin/managers', grants))[0], 200);
+    assert.equal((await root('/admin/managers', grants))[0], 400);
+    assert.equal(
+      (
+        await call('/admin/manager/login', {
+          ...credentials,
+          password: 'wrong',
+        })
+      )[0],
+      401,
+    );
+    const [signedIn, session] = await call('/admin/manager/login', credentials);
+    assert.equal(signedIn, 200);
+    assert.equal((await call('/wallet', undefined, '', session.token))[0], 401);
+    const manager = (route, body) => call(route, body, '', session.token);
+    const [, deposit] = await call('/deposit', { amount: 50000 });
+    const [, withdrawal] = await call('/withdraw', { amount: 50000 });
+    const [, queue] = await manager('/admin/overview');
+    assert.deepEqual(queue.identity.permissions, grants.permissions);
+    assert.equal(queue.pendingDeposits[0].id, deposit.events[0].id);
+    assert.deepEqual(queue.pending, []);
+    assert.deepEqual(queue.users, []);
+    assert.deepEqual(queue.audit, []);
+    assert.equal(queue.managers, undefined);
+    assert.equal((await manager('/admin/managers', grants))[0], 403);
+    assert.equal((await manager('/admin/rate', { rate: 500 }))[0], 403);
+    assert.equal(
+      (
+        await manager('/admin/review', {
+          id: withdrawal.events[0].id,
+          userId: 1,
+          status: 'approved',
+          kind: 'deposit',
+        })
+      )[0],
+      403,
+    );
+    const [, decision] = await manager('/admin/review', {
+      id: deposit.events[0].id,
+      userId: 1,
+      status: 'approved',
+    });
+    assert.deepEqual(decision, { ok: true });
+    assert.equal((await call('/wallet'))[1].deposit, 1250000);
+
+    const settings = {
+      ...queue.settings,
+      traderVisible: false,
+      instructions: {
+        deposit: 'Deposit instructions',
+        withdraw: 'Withdrawal instructions',
+      },
+    };
+    assert.equal((await manager('/admin/settings', { settings }))[0], 200);
+    const [, member] = await call('/wallet');
+    assert.deepEqual(member.settings.instructions, settings.instructions);
+    assert.equal(member.settings.traderVisible, false);
+
+    const ticket = {
+      email: 'first@example.com',
+      phone: '01700000001',
+      note: 'Help with deposit',
+      requestId: 'support-test-00001',
+    };
+    assert.equal((await call('/support', ticket, '', ''))[0], 401);
+    assert.equal(
+      (await call('/support', { ...ticket, email: 'invalid' }))[0],
+      400,
+    );
+    const [, submitted] = await call('/support', ticket);
+    assert.equal(submitted.support[0].status, 'open');
+    assert.equal((await call('/support', ticket))[1].support.length, 1);
+    const [, other] = await call('/auth/register', {
+      name: 'Another User',
+      email: 'other@example.com',
+      phone: '01700000009',
+      password: 'other password',
+    });
+    assert.deepEqual(
+      (await call('/wallet?userId=1', undefined, '', other.token))[1].support,
+      [],
+    );
+    const [, managerView] = await manager('/admin/overview');
+    const item = managerView.support[0];
+    assert.equal(item.note, ticket.note);
+    const change = {
+      id: item.id,
+      updated: item.updated,
+      status: 'resolved',
+      reply: 'Reviewed',
+    };
+    assert.equal((await manager('/admin/support', change))[0], 200);
+    assert.equal((await manager('/admin/support', change))[0], 400);
+    assert.equal((await call('/wallet'))[1].support[0].reply, 'Reviewed');
+
+    const [, rootView] = await root('/admin/overview');
+    const record = rootView.managers[0];
+    assert.equal(record.hash ?? record.salt, undefined);
+    assert.equal(
+      (
+        await root('/admin/managers', {
+          ...record,
+          active: true,
+          permissions: ['overview'],
+        })
+      )[0],
+      200,
+    );
+    assert.deepEqual((await manager('/admin/overview'))[1].support, []);
+    assert.equal((await manager('/admin/support', change))[0], 403);
+    assert.equal(
+      (await root('/admin/managers', { ...record, active: false }))[0],
+      200,
+    );
+    assert.equal((await manager('/admin/overview'))[0], 401);
   }));

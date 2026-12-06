@@ -27,12 +27,24 @@ export type Settings = {
   currency: Currency;
   features: Record<Action, boolean>;
   presets: Record<Currency, number[]>;
+  instructions?: Record<'deposit' | 'withdraw', string>;
+  traderVisible?: boolean;
 };
 export type Trader = {
   name: string;
   title: string;
   market: string;
   photo: string;
+};
+export type SupportRequest = {
+  id: number;
+  email: string;
+  phone: string;
+  note: string;
+  status: 'open' | 'in progress' | 'resolved';
+  reply: string;
+  time: number;
+  updated: number;
 };
 export type Wallet = {
   photo?: string;
@@ -41,6 +53,9 @@ export type Wallet = {
   /** Units of each currency one USDT buys, times 10000. */
   fx?: Record<Currency, number>;
   balance: number;
+  available?: number;
+  support?: SupportRequest[];
+  rateChangedToday?: boolean;
   deposit: number;
   profit: number;
   rate: number;
@@ -57,6 +72,8 @@ export type Wallet = {
   email?: string;
   phone?: string;
   isAdmin?: boolean;
+  /** Present after an admin auto trade run. */
+  autoTrade?: { users: number; total: number; rate: number };
   users?: {
     id: number;
     name: string;

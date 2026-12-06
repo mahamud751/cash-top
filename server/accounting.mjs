@@ -4,6 +4,8 @@ export const defaultSettings = {
   name: 'Cash',
   currency: 'BDT',
   features: { deposit: true, withdraw: true, trade: true },
+  instructions: { deposit: '', withdraw: '' },
+  traderVisible: true,
   presets: {
     BDT: [50000, 100000, 200000, 300000],
     USDT: [5000000, 10000000, 20000000, 50000000],
@@ -15,7 +17,7 @@ export function requireValue(condition, message) {
   if (!condition) throw Error(message);
 }
 
-export function validateSettings(settings) {
+export function validateSettings(settings, previous = defaultSettings) {
   const { name, currency, features, presets } = settings ?? {};
   requireValue(
     typeof name === 'string' &&
@@ -42,12 +44,30 @@ export function validateSettings(settings) {
     }),
     'Enter four distinct, positive deposit presets for each currency',
   );
+  const notes = settings?.instructions ?? previous.instructions;
+  requireValue(
+    ['deposit', 'withdraw'].every(
+      action =>
+        typeof notes[action] === 'string' && notes[action].length <= 1000,
+    ),
+    'Enter deposit and withdrawal instructions of up to 1,000 characters each',
+  );
+  const traderVisible = settings?.traderVisible ?? previous.traderVisible;
+  requireValue(
+    typeof traderVisible === 'boolean',
+    'Choose whether to show the trader card',
+  );
   return {
     name: name.trim(),
     currency,
     features: Object.fromEntries(
       actions.map(action => [action, features[action]]),
     ),
+    instructions: {
+      deposit: notes.deposit.trim(),
+      withdraw: notes.withdraw.trim(),
+    },
+    traderVisible,
     presets: Object.fromEntries(currencies.map(code => [code, presets[code]])),
   };
 }
@@ -68,7 +88,7 @@ export function totals(events) {
     const amount = BigInt(entry.amount);
     switch (entry.kind) {
       case 'deposit':
-        result.deposit += amount;
+        if (entry.status !== 'pending') result.deposit += amount;
         break;
       case 'trade':
         result.profit += amount;
@@ -89,11 +109,7 @@ export function totals(events) {
   }
   result.netProfit = result.profit + result.income - result.expense;
   result.balance =
-    result.deposit +
-    result.netProfit +
-    result.adjustment -
-    result.withdrawn -
-    result.reserved;
+    result.deposit + result.netProfit + result.adjustment - result.withdrawn;
   return Object.fromEntries(
     Object.entries(result).map(([key, value]) => {
       const amount = Number(value);

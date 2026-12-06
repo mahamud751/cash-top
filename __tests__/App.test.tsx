@@ -8,6 +8,7 @@ import { defaultSettings } from '../src/Wallet';
 jest.mock('react-native-safe-area-context', () => ({
   SafeAreaProvider: require('react-native').View,
   SafeAreaView: require('react-native').View,
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
 
 jest.mock('../src/Visuals', () => ({
@@ -88,6 +89,13 @@ test('shows the wallet totals and opens the preset deposit form', async () => {
       deposit: 1200000,
       rate: 625,
       events: [],
+      settings: {
+        ...defaultSettings,
+        instructions: {
+          deposit: 'Deposit instructions from settings',
+          withdraw: 'Withdrawal instructions from settings',
+        },
+      },
     }),
   });
   let app!: Renderer.ReactTestRenderer;
@@ -113,6 +121,26 @@ test('shows the wallet totals and opens the preset deposit form', async () => {
     });
     expect(app.root.findAllByType(Text).map(n => n.props.children)).toContain(
       'Demo bKash deposit',
+    );
+    expect(app.root.findAllByType(Text).map(n => n.props.children)).toContain(
+      'Deposit instructions from settings',
+    );
+    await act(async () => {
+      app.root
+        .findAllByProps({ accessibilityLabel: 'Close' })[0]
+        .props.onPress();
+    });
+    const withdraw = app.root
+      .findAllByType(Text)
+      .find(n => n.props.children === 'Withdraw')!;
+    let withdrawButton = withdraw.parent;
+    while (withdrawButton && !withdrawButton.props.onPress)
+      withdrawButton = withdrawButton.parent;
+    await act(async () => {
+      withdrawButton!.props.onPress();
+    });
+    expect(app.root.findAllByType(Text).map(n => n.props.children)).toContain(
+      'Withdrawal instructions from settings',
     );
   } finally {
     await act(async () => {
@@ -396,6 +424,22 @@ test('simulated candles are valid, continuous and the same for everyone', () => 
   }
 });
 
+test('the simulated chart rises with a positive admin rate and falls with a negative one', () => {
+  for (const { step } of timeframes) {
+    for (let k = 0; k < 50; k++) {
+      const now = 1796200000000 + k * 3700000;
+      const average = (list: { close: number }[]) =>
+        list.reduce((sum, c) => sum + c.close, 0) / list.length;
+      for (const rate of [100, 625, -100, -625]) {
+        const candles = simulatedCandles(now, step, 32, rate);
+        const move = average(candles.slice(-4)) - average(candles.slice(0, 4));
+        expect(Math.sign(move)).toBe(Math.sign(rate));
+        candles.forEach(c => expect(c.low).toBeGreaterThan(0));
+      }
+    }
+  }
+});
+
 test('the trade page labels its chart as simulated', async () => {
   const original = globalThis.fetch;
   mockStore.saved = { username: 'demo@example.com', password: 'c'.repeat(64) };
@@ -420,7 +464,8 @@ test('the trade page labels its chart as simulated', async () => {
     await chooseMenu(app, 'Trading desk');
     const labels = app.root.findAllByType(Text).map(n => n.props.children);
     expect(labels).toContain('Simulated · not market data');
-    expect(labels).toContain('Place demo trade');
+    // The rate card and trade button were removed from this page.
+    expect(labels).not.toContain('Place demo trade');
   } finally {
     await act(async () => {
       app?.unmount();
@@ -595,5 +640,77 @@ test('only admins see the Admin menu', async () => {
     globalThis.fetch = original;
     AppState.currentState = originalState;
     jest.useRealTimers();
+  }
+});
+
+test('the message button submits a support request and opens its status', async () => {
+  const original = globalThis.fetch;
+  const now = Date.now();
+  const ticket = {
+    email: 'demo@example.com',
+    phone: '01700000002',
+    note: 'Please check my deposit',
+  };
+  let support: object[] = [];
+  const fetchMock = jest.fn(async (url: string, options: RequestInit) => {
+    if (url.endsWith('/support')) {
+      const input = JSON.parse(String(options.body));
+      support = [
+        { ...input, id: 1, status: 'open', time: now, updated: now, reply: '' },
+      ];
+    }
+    return {
+      ok: true,
+      text: async () =>
+        JSON.stringify({
+          token: 'session-token',
+          balance: 0,
+          deposit: 0,
+          profit: 0,
+          events: [],
+          email: ticket.email,
+          phone: ticket.phone,
+          support,
+        }),
+    };
+  });
+  globalThis.fetch = fetchMock as unknown as typeof fetch;
+  let app!: Renderer.ReactTestRenderer;
+  try {
+    await act(async () => {
+      app = Renderer.create(<App />);
+    });
+    await signIn(app);
+    await act(async () => {
+      app.root
+        .findByProps({ accessibilityLabel: 'Contact support' })
+        .props.onPress();
+    });
+    const note = app.root
+      .findAllByType(TextInput)
+      .find(input => input.props.accessibilityLabel === 'Message');
+    await act(async () => {
+      note!.props.onChangeText(ticket.note);
+    });
+    const send = app.root
+      .findAllByType(Text)
+      .find(node => node.props.children === 'Send request')!;
+    let button = send.parent;
+    while (button && !button.props.onPress) button = button.parent;
+    await act(async () => {
+      button!.props.onPress();
+    });
+    const [url, request] = fetchMock.mock.calls.find(([url]) =>
+      url.endsWith('/support'),
+    )!;
+    expect(JSON.parse(String(request.body))).toMatchObject(ticket);
+    expect(url).toContain('/support');
+    const text = app.root.findAllByType(Text).map(node => node.props.children);
+    expect(text).toEqual(expect.arrayContaining([ticket.note, 'Open']));
+  } finally {
+    await act(async () => {
+      app?.unmount();
+    });
+    globalThis.fetch = original;
   }
 });

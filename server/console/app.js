@@ -9,12 +9,20 @@ const symbols = { BDT: '৳', USDT: '$', INR: '₹' };
 const pages = {
   overview: 'Overview',
   users: 'Users',
+  deposits: 'Deposits',
   withdrawals: 'Withdrawals',
   trading: 'Trade rate',
   settings: 'App settings',
+  support: 'Support',
   audit: 'Audit log',
+  managers: 'Managers and permissions',
 };
+const permissionLabels = { ...pages, users: 'Users and wallet accounting' };
 let key = '';
+let managerToken = '';
+const signedIn = () => !!(key || managerToken);
+const can = page =>
+  !!data && (!data.identity || data.identity.permissions.includes(page));
 let data = null;
 let currency = 'BDT';
 let search = '';
@@ -35,10 +43,107 @@ function h(tag, props = {}, ...children) {
   );
   return el;
 }
+// Line icons, drawn as SVG so they follow the text color.
+const iconPaths = {
+  overview: 'M3 3h7v9H3z M14 3h7v5h-7z M14 12h7v9h-7z M3 16h7v5H3z',
+  users:
+    'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M22 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75',
+  deposits: 'M12 3v12 M7 10l5 5 5-5 M4 17v3h16v-3',
+  withdrawals: 'M12 15V3 M7 8l5-5 5 5 M4 17v3h16v-3',
+  trading: 'M3 17l6-6 4 4 8-8 M15 7h6v6',
+  settings:
+    'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
+  support: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
+  audit:
+    'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M8 13h8 M8 17h5',
+  managers: 'M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5z M9 12l2 2 4-4',
+  logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9',
+  lock: 'M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4',
+  download: 'M12 3v12 M7 10l5 5 5-5 M4 21h16',
+  plus: 'M12 5v14 M5 12h14',
+  logo: 'M4 7h16v12H4z M4 7l11-4v4 M15 12h5v3h-5z',
+};
+function icon(name, size = 18) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  for (const [k, v] of Object.entries({
+    viewBox: '0 0 24 24',
+    width: size,
+    height: size,
+    fill: 'none',
+    stroke: 'currentColor',
+    'stroke-width': 1.8,
+    'stroke-linecap': 'round',
+    'stroke-linejoin': 'round',
+    'aria-hidden': 'true',
+    class: 'icon',
+  }))
+    svg.setAttribute(k, v);
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', iconPaths[name]);
+  svg.append(path);
+  return svg;
+}
+const initials = text =>
+  (text || '?')
+    .split(/[\s@.]+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map(w => w[0].toUpperCase())
+    .join('');
+const avatar = text => h('span', { class: 'avatar' }, initials(text));
+const logo = () => h('span', { class: 'logo' }, icon('logo', 20));
 const token = () =>
   Date.now().toString(36) +
   '-' +
   crypto.getRandomValues(new Uint32Array(3)).join('-');
+// Trades every active wallet's available demo balance once at the current rate.
+function autoTradeCard() {
+  return h(
+    'div',
+    { class: 'card' },
+    h('h2', {}, 'Auto trade'),
+    h(
+      'p',
+      { class: 'muted' },
+      `Runs one demo trade for every active user at ${rateText(data.rate)}, ` +
+        'using their available balance. Users see it as a demo trade.',
+    ),
+    h(
+      'button',
+      {
+        class: 'primary',
+        type: 'button',
+        disabled: data.rate === 0 || !data.settings.features.trade,
+        onclick: () =>
+          ask({
+            title: 'Run auto trade',
+            text:
+              `Every active wallet with available funds gets ${rateText(
+                data.rate,
+              )} ` +
+              'of its available balance now. This cannot be undone in one step.',
+            action: 'Run auto trade',
+            danger: data.rate < 0,
+            submit: async (_, requestId) => {
+              const r = (await call('/admin/autotrade', { requestId }))
+                .autoTrade;
+              toast(
+                `Auto trade: ${r.users} wallets, ${money(
+                  r.total,
+                  'BDT',
+                  true,
+                )}`,
+              );
+            },
+          }),
+      },
+      'Run auto trade',
+    ),
+    !data.settings.features.trade &&
+      h('p', { class: 'error' }, 'Trading is turned off in App settings.'),
+  );
+}
 // Exchange rates are stored as units per USDT, times 10000.
 function exchangeForm() {
   const codes = ['BDT', 'INR'];
@@ -143,33 +248,60 @@ function toast(text) {
 async function call(route, body) {
   const res = await fetch(route, {
     method: body ? 'POST' : 'GET',
-    headers: { 'Content-Type': 'application/json', 'x-admin-pin': key },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(key ? { 'x-admin-pin': key } : {}),
+      ...(managerToken ? { Authorization: 'Bearer ' + managerToken } : {}),
+    },
     body: body && JSON.stringify(body),
   });
   const result = await res.json();
-  if (res.status === 403) signOut(result.error);
+  if (
+    (res.status === 401 && managerToken) ||
+    (res.status === 403 && result.error === 'Incorrect admin key' && key)
+  )
+    signOut(result.error, !!managerToken);
   if (!res.ok) throw Error(result.error || 'Request failed');
   return result;
 }
 async function reload() {
+  const credentials = key || managerToken;
   const next = await call('/admin/overview');
-  if (key) data = next;
+  if (credentials === (key || managerToken)) data = next;
 }
-function signOut(message = '') {
+function signOut(message = '', manager = !!managerToken) {
+  if (!message && managerToken) {
+    call('/admin/manager/logout', {}).catch(() => {});
+  }
   key = '';
+  managerToken = '';
   data = null;
   if (dialog.open) dialog.close();
-  login(message);
+  login(message, manager);
 }
 
-function login(message = '') {
-  const input = h('input', {
+function login(message = '', manager = false) {
+  const email = h('input', {
+    type: 'email',
+    autocomplete: 'username',
+    required: true,
+  });
+  const password = h('input', {
     type: 'password',
-    autocomplete: 'off',
+    autocomplete: manager ? 'current-password' : 'off',
     required: true,
   });
   const error = h('div', { class: 'error', role: 'alert' }, message);
-  const button = h('button', { class: 'primary' }, 'Open console');
+  const button = h(
+    'button',
+    { class: 'primary' },
+    manager ? 'Sign in' : 'Open console',
+  );
+  const mode = h(
+    'button',
+    { type: 'button', class: 'ghost', onclick: () => login('', !manager) },
+    manager ? 'Use admin key' : 'Manager sign-in',
+  );
   app.replaceChildren(
     h(
       'div',
@@ -178,39 +310,55 @@ function login(message = '') {
         'form',
         {
           class: 'card',
-          onsubmit: async e => {
-            e.preventDefault();
-            key = input.value;
+          onsubmit: async event => {
+            event.preventDefault();
             button.disabled = true;
+            mode.disabled = true;
             error.textContent = '';
             try {
+              if (manager) {
+                const result = await call('/admin/manager/login', {
+                  email: email.value,
+                  password: password.value,
+                });
+                managerToken = result.token;
+              } else {
+                key = password.value;
+              }
               await reload();
-              if (key) render();
+              if (signedIn()) render();
             } catch (err) {
               key = '';
+              managerToken = '';
               if (button.isConnected) error.textContent = err.message;
             }
             button.disabled = false;
+            mode.disabled = false;
           },
         },
         h(
           'div',
           { class: 'brand' },
-          'Cash admin',
+          logo(),
+          manager ? 'Manager sign-in' : 'Cash admin',
           h('span', { class: 'badge' }, 'Demo'),
         ),
         h(
           'p',
-          { class: 'muted' },
-          'Simulated funds only. The key stays in this tab and is forgotten on reload.',
+          { class: 'muted login-note' },
+          manager
+            ? 'Sign in with the account the administrator created for you.'
+            : 'Enter the admin key to open the console.',
         ),
-        field('Admin key', input),
+        manager && field('Manager email', email),
+        field(manager ? 'Password' : 'Admin key', password),
         error,
         button,
+        mode,
       ),
     ),
   );
-  input.focus();
+  (manager ? email : password).focus();
 }
 const field = (label, input) => h('label', { class: 'field' }, label, input);
 
@@ -230,7 +378,10 @@ function ask({ title, text, fields = [], action, danger, submit }) {
           error.textContent = '';
           try {
             const values = Object.fromEntries(
-              Object.entries(inputs).map(([k, i]) => [k, i.value]),
+              Object.entries(inputs).map(([k, i]) => [
+                k,
+                i.type === 'checkbox' ? i.checked : i.value,
+              ]),
             );
             await submit(values, requestId);
             dialog.close();
@@ -246,19 +397,25 @@ function ask({ title, text, fields = [], action, danger, submit }) {
       h('h2', {}, title),
       text && h('p', { class: 'muted' }, text),
       fields.map(f => {
+        if (f.type === 'checkbox') {
+          const checkbox = h('input', { type: 'checkbox', checked: f.value });
+          inputs[f.name] = checkbox;
+          return h('label', { class: 'check' }, checkbox, f.label);
+        }
         inputs[f.name] = f.options
           ? h(
               'select',
               {},
               f.options.map(([v, l]) => h('option', { value: v }, l)),
             )
-          : h('input', {
-              type: f.type || 'text',
+          : h(f.multiline ? 'textarea' : 'input', {
+              type: f.multiline ? undefined : f.type || 'text',
               value: f.value ?? '',
               maxlength: f.max,
               autocomplete: f.type === 'password' ? 'new-password' : 'off',
               inputmode: f.mode,
             });
+        if (f.options && f.value !== undefined) inputs[f.name].value = f.value;
         return field(f.label, inputs[f.name]);
       }),
       error,
@@ -267,7 +424,7 @@ function ask({ title, text, fields = [], action, danger, submit }) {
         { class: 'row' },
         h(
           'button',
-          { type: 'button', onclick: () => dialog.close() },
+          { type: 'button', class: 'ghost', onclick: () => dialog.close() },
           'Cancel',
         ),
         button,
@@ -301,6 +458,18 @@ const stat = (label, value, dark) =>
     { class: 'card stat' + (dark ? ' dark' : '') },
     h('span', { class: 'muted small' }, label),
     h('b', {}, value),
+  );
+// Shows the admin exchange rates; a click opens the page that changes them.
+const fxChips = () =>
+  [
+    ['BDT', '৳'],
+    ['INR', '₹'],
+  ].map(([code, sign]) =>
+    h(
+      'a',
+      { class: 'fx', href: '#trading', title: 'Change exchange rate' },
+      `1 USDT = ${sign}${(data.fx?.[code] ?? 0) / 10000}`,
+    ),
   );
 const head = (title, ...right) =>
   h(
@@ -336,57 +505,78 @@ const td = (content, num, extra = '') =>
   h('td', { class: (num ? 'num ' : '') + extra }, content);
 
 function review(item, status) {
+  const kind = item.kind === 'deposit' ? 'deposit' : 'withdrawal';
+  const approve = status === 'approved';
   ask({
-    title: status === 'approved' ? 'Approve withdrawal' : 'Decline withdrawal',
+    title: (approve ? 'Approve ' : 'Decline ') + kind,
     text:
-      `${nameOf(item.user_id)}: ${money(item.amount, item.currency)}. ` +
-      (status === 'approved'
-        ? 'This finalizes the simulated withdrawal.'
-        : 'The reserved demo funds return to the user.'),
-    action: status === 'approved' ? 'Approve' : 'Decline',
-    danger: status !== 'approved',
+      `${item.name || nameOf(item.user_id)}: ${money(
+        item.original?.amount ?? item.amount,
+        item.original?.currency ?? item.currency,
+      )}. ` +
+      (approve
+        ? 'This updates the wallet balance.'
+        : 'The wallet balance stays the same.'),
+    action: approve ? 'Approve' : 'Decline',
+    danger: !approve,
     submit: (_, requestId) =>
       call('/admin/review', {
         id: item.id,
         status,
-        currency: item.currency,
+        currency: item.original?.currency ?? item.currency,
         userId: item.user_id,
         requestId,
       }),
   });
 }
-const withdrawals = list =>
-  table(
+function reviewActions(item) {
+  return h(
+    'span',
+    {},
+    h(
+      'button',
+      { class: 'primary', onclick: () => review(item, 'approved') },
+      'Approve',
+    ),
+    ' ',
+    h(
+      'button',
+      { class: 'danger', onclick: () => review(item, 'declined') },
+      'Decline',
+    ),
+  );
+}
+function reviewTable(list, label) {
+  return table(
     [['User'], ['Requested'], ['Amount', 1], ['', 1]],
-    list.map(w =>
+    list.map(item =>
       h(
         'tr',
         {},
-        td(h('a', { href: `#user/${w.user_id}` }, nameOf(w.user_id))),
-        td(when(w.time)),
-        td(money(w.amount, w.currency), 1),
         td(
-          h(
-            'span',
-            {},
-            h(
-              'button',
-              { class: 'primary', onclick: () => review(w, 'approved') },
-              'Approve',
-            ),
-            ' ',
-            h(
-              'button',
-              { class: 'danger', onclick: () => review(w, 'declined') },
-              'Decline',
-            ),
-          ),
-          1,
+          can('users')
+            ? h('a', { href: `#user/${item.user_id}` }, item.name)
+            : item.name,
         ),
+        td(when(item.time)),
+        td(money(item.amount, item.currency), 1),
+        td(reviewActions(item), 1),
       ),
     ),
-    'No withdrawals waiting for review.',
+    `No ${label.toLowerCase()} waiting for review.`,
   );
+}
+function reviewPage(label, list) {
+  return [
+    head(label),
+    h(
+      'div',
+      { class: 'card' },
+      h('h2', {}, `${list.length} waiting, all currencies`),
+      reviewTable(list, label),
+    ),
+  ];
+}
 
 function csv(name, rows) {
   const cell = v => {
@@ -404,11 +594,188 @@ function csv(name, rows) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+function editSupport(ticket) {
+  ask({
+    title: `Support request #${ticket.id}`,
+    text: ticket.note,
+    action: 'Save',
+    fields: [
+      {
+        name: 'status',
+        label: 'Status',
+        value: ticket.status,
+        options: [
+          ['open', 'Open'],
+          ['in progress', 'In progress'],
+          ['resolved', 'Resolved'],
+        ],
+      },
+      {
+        name: 'reply',
+        label: 'Reply shown to the user',
+        value: ticket.reply,
+        multiline: true,
+        max: 1000,
+      },
+    ],
+    submit: values =>
+      call('/admin/support', {
+        id: ticket.id,
+        updated: ticket.updated,
+        ...values,
+      }),
+  });
+}
+
+function editManager(manager) {
+  ask({
+    title: manager ? 'Edit manager' : 'Create manager',
+    action: 'Save manager',
+    fields: [
+      {
+        name: 'email',
+        label: 'Manager email',
+        type: 'email',
+        value: manager?.email,
+        max: 254,
+      },
+      {
+        name: 'password',
+        label: manager
+          ? 'New password (optional)'
+          : 'Password (at least 8 characters)',
+        type: 'password',
+        max: 128,
+      },
+      {
+        name: 'active',
+        label: 'Sign-in enabled',
+        type: 'checkbox',
+        value: manager ? !!manager.active : true,
+      },
+      ...data.permissions.map(p => ({
+        name: p,
+        label: permissionLabels[p],
+        type: 'checkbox',
+        value: manager?.permissions.includes(p) ?? false,
+      })),
+    ],
+    submit: values =>
+      call('/admin/managers', {
+        id: manager?.id,
+        email: values.email,
+        password: values.password,
+        active: values.active,
+        permissions: data.permissions.filter(p => values[p]),
+      }),
+  });
+}
+
+function imageData(file) {
+  if (file.size > 2 * 1024 * 1024) throw Error('Use a photo up to 2 MB');
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1]);
+    reader.onerror = () => reject(Error('Could not read the photo'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function traderSettings() {
+  const editor = h('div');
+  const code = h(
+    'select',
+    { onchange: () => show() },
+    currencies.map(c => h('option', { value: c }, c)),
+  );
+  code.value = currency;
+  const show = () => {
+    const selected = code.value;
+    const profile = data.trader[selected];
+    const inputs = Object.fromEntries(
+      ['name', 'title', 'market', 'photo'].map(field => [
+        field,
+        h('input', {
+          value: profile[field],
+          maxlength: field === 'photo' ? 2048 : 80,
+          required: field !== 'photo',
+        }),
+      ]),
+    );
+    const upload = h('input', {
+      type: 'file',
+      accept: 'image/jpeg,image/png,image/webp',
+    });
+    const error = h('div', { class: 'error', role: 'alert' });
+    const save = h('button', { class: 'primary' }, 'Save trader card');
+    editor.replaceChildren(
+      h(
+        'form',
+        {
+          onsubmit: async event => {
+            event.preventDefault();
+            save.disabled = true;
+            code.disabled = true;
+            error.textContent = '';
+            try {
+              const trader = Object.fromEntries(
+                Object.entries(inputs).map(([field, input]) => [
+                  field,
+                  input.value,
+                ]),
+              );
+              const file = upload.files[0];
+              if (file) {
+                await call('/admin/trader/upload', {
+                  currency: selected,
+                  trader,
+                  image: await imageData(file),
+                });
+              } else {
+                await call('/admin/trader', {
+                  currency: selected,
+                  trader,
+                  requestId: token(),
+                });
+              }
+              await reload();
+              if (data && can('settings')) show();
+              toast('Trader card saved');
+            } catch (err) {
+              error.textContent = err.message;
+            } finally {
+              code.disabled = false;
+              save.disabled = false;
+            }
+          },
+        },
+        profile.photo.startsWith('/media/') &&
+          h('img', { class: 'trader-photo', src: profile.photo, alt: '' }),
+        field('Trader name', inputs.name),
+        field('Title', inputs.title),
+        field('Market', inputs.market),
+        field('Photo URL', inputs.photo),
+        field('Upload JPEG, PNG or WebP (up to 2 MB)', upload),
+        error,
+        save,
+      ),
+    );
+  };
+  show();
+  return h(
+    'div',
+    { class: 'card' },
+    h('h2', {}, 'Dashboard trader card'),
+    field('Currency', code),
+    editor,
+  );
+}
+
 const views = {
   overview() {
-    const sum = k => data.users.reduce((n, u) => n + u.wallets[currency][k], 0);
+    const sum = k => data.summary.wallets[currency][k];
     return [
-      head('Overview', segment()),
+      head('Overview', fxChips(), segment()),
       h(
         'div',
         { class: 'cards' },
@@ -421,23 +788,34 @@ const views = {
       h(
         'div',
         { class: 'cards' },
-        stat('Accounts', data.users.filter(u => u.id && !u.deleted).length),
-        stat('Blocked', data.users.filter(u => u.blocked && !u.deleted).length),
-        stat('Pending withdrawals', data.pending.length),
+        stat('Accounts', data.summary.accounts),
+        stat('Blocked', data.summary.blocked),
+        can('deposits') &&
+          stat('Pending deposits', data.pendingDeposits.length),
+        can('withdrawals') && stat('Pending withdrawals', data.pending.length),
         stat('Trade rate', rateText(data.rate)),
       ),
-      h(
-        'div',
-        { class: 'card' },
-        h('h2', {}, 'Waiting for review'),
-        withdrawals(data.pending.slice(0, 5)),
-      ),
-      h(
-        'div',
-        { class: 'card' },
-        h('h2', {}, 'Recent admin changes'),
-        auditTable(data.audit.slice(0, 5)),
-      ),
+      can('deposits') &&
+        h(
+          'div',
+          { class: 'card' },
+          h('h2', {}, 'Pending deposits'),
+          reviewTable(data.pendingDeposits.slice(0, 5), 'Deposits'),
+        ),
+      can('withdrawals') &&
+        h(
+          'div',
+          { class: 'card' },
+          h('h2', {}, 'Pending withdrawals'),
+          reviewTable(data.pending.slice(0, 5), 'Withdrawals'),
+        ),
+      can('audit') &&
+        h(
+          'div',
+          { class: 'card' },
+          h('h2', {}, 'Recent admin changes'),
+          auditTable(data.audit.slice(0, 5)),
+        ),
     ];
   },
   users() {
@@ -470,12 +848,17 @@ const views = {
               td(
                 h(
                   'div',
-                  {},
-                  h('a', { href: `#user/${u.id}` }, u.name || u.email),
+                  { class: 'who' },
+                  avatar(u.name || u.email),
                   h(
                     'div',
-                    { class: 'muted small' },
-                    u.id ? u.email : 'Sample data',
+                    {},
+                    h('a', { href: `#user/${u.id}` }, u.name || u.email),
+                    h(
+                      'div',
+                      { class: 'muted small' },
+                      u.id ? u.email : 'Sample data',
+                    ),
                   ),
                 ),
               ),
@@ -526,11 +909,12 @@ const views = {
                 ]),
               ]),
           },
+          icon('download', 16),
           'Export CSV',
         ),
       ),
       h('input', {
-        class: 'search',
+        class: 'search input-search',
         type: 'search',
         placeholder: 'Search name, email or phone',
         'aria-label': 'Search users',
@@ -543,21 +927,100 @@ const views = {
       h('div', { class: 'card' }, box),
     ];
   },
-  withdrawals: () => [
-    head('Withdrawals'),
-    h(
-      'div',
-      { class: 'card' },
-      h('h2', {}, `${data.pending.length} waiting, all currencies`),
-      withdrawals(data.pending),
-    ),
-  ],
+  deposits: () => reviewPage('Deposits', data.pendingDeposits),
+  withdrawals: () => reviewPage('Withdrawals', data.pending),
+  support() {
+    return [
+      head('Support'),
+      h(
+        'div',
+        { class: 'card' },
+        table(
+          [['User'], ['Message'], ['Status'], ['Updated'], ['']],
+          data.support.map(item =>
+            h(
+              'tr',
+              {},
+              td(
+                h(
+                  'div',
+                  {},
+                  item.name,
+                  h(
+                    'div',
+                    { class: 'muted small' },
+                    item.email,
+                    h('br'),
+                    item.phone,
+                  ),
+                ),
+              ),
+              td(
+                h(
+                  'div',
+                  { class: 'message' },
+                  item.note,
+                  item.reply &&
+                    h('p', { class: 'muted' }, 'Reply: ' + item.reply),
+                ),
+              ),
+              td(pill(item.status.replace(' ', '-'))),
+              td(when(item.updated)),
+              td(h('button', { onclick: () => editSupport(item) }, 'Update')),
+            ),
+          ),
+          'No support requests.',
+        ),
+      ),
+    ];
+  },
+  managers() {
+    return [
+      head(
+        'Managers and permissions',
+        h(
+          'button',
+          { class: 'primary', onclick: () => editManager() },
+          icon('plus', 16),
+          'Create manager',
+        ),
+      ),
+      h(
+        'div',
+        { class: 'card' },
+        table(
+          [['Email'], ['Role'], ['Permissions'], ['Status'], ['']],
+          data.managers.map(manager =>
+            h(
+              'tr',
+              {},
+              td(manager.email),
+              td('Manager'),
+              td(
+                manager.permissions.map(p => permissionLabels[p]).join(', ') ||
+                  'No permissions',
+              ),
+              td(pill(manager.active ? 'active' : 'blocked')),
+              td(h('button', { onclick: () => editManager(manager) }, 'Edit')),
+            ),
+          ),
+          'No managers yet.',
+        ),
+      ),
+    ];
+  },
   trading() {
     const input = h('input', {
       value: String(data.rate / 100),
       inputmode: 'decimal',
+      disabled: data.rateChangedToday,
     });
     const error = h('div', { class: 'error', role: 'alert' });
+    const apply = h('input', {
+      type: 'checkbox',
+      checked: true,
+      disabled: data.rateChangedToday,
+    });
     return [
       head('Trade rate'),
       h(
@@ -585,11 +1048,21 @@ const views = {
                 return (error.textContent =
                   'Enter a rate with up to two decimals.');
               try {
-                await call('/admin/rate', {
+                const saved = await call('/admin/rate', {
                   rate: Math.round(Number(input.value) * 100),
+                  apply: apply.checked,
                   requestId: token(),
                 });
-                toast('Rate updated');
+                const r = saved.autoTrade;
+                toast(
+                  r
+                    ? `Rate updated · auto trade: ${r.users} wallets, ${money(
+                        r.total,
+                        'BDT',
+                        true,
+                      )}`
+                    : 'Rate updated',
+                );
                 await reload();
                 render();
               } catch (err) {
@@ -598,17 +1071,49 @@ const views = {
             },
           },
           h('h2', {}, 'Change rate'),
+          h(
+            'p',
+            { class: 'muted' },
+            data.rateChangedToday
+              ? 'Today’s rate is locked. You can change it after midnight in Dhaka.'
+              : 'The rate can change once per calendar day in Dhaka.',
+          ),
           field('Percent, −100 to 100', input),
+          h(
+            'label',
+            { class: 'check' },
+            apply,
+            ' Apply to all users now (auto trade at the new rate)',
+          ),
           error,
-          h('button', { class: 'primary' }, 'Save rate'),
+          h(
+            'button',
+            { class: 'primary', disabled: data.rateChangedToday },
+            'Save rate',
+          ),
         ),
         exchangeForm(),
+        autoTradeCard(),
       ),
     ];
   },
   settings() {
     const s = data.settings;
     const name = h('input', { value: s.name, maxlength: 40 });
+    const traderVisible = h('input', {
+      type: 'checkbox',
+      checked: s.traderVisible,
+    });
+    const depositNote = h('textarea', {
+      rows: 4,
+      maxlength: 1000,
+      value: s.instructions.deposit,
+    });
+    const withdrawalNote = h('textarea', {
+      rows: 4,
+      maxlength: 1000,
+      value: s.instructions.withdraw,
+    });
     const code = h(
       'select',
       {},
@@ -644,6 +1149,11 @@ const views = {
                 settings: {
                   name: name.value,
                   currency: code.value,
+                  traderVisible: traderVisible.checked,
+                  instructions: {
+                    deposit: depositNote.value,
+                    withdraw: withdrawalNote.value,
+                  },
                   features: Object.fromEntries(
                     Object.entries(toggles).map(([k, t]) => [k, t.checked]),
                   ),
@@ -697,9 +1207,19 @@ const views = {
             currencies.map(c => field(c, presets[c])),
           ),
         ),
+        h('h2', {}, 'Payment instructions'),
+        field('Deposit instructions shown in the app', depositNote),
+        field('Withdrawal instructions shown in the app', withdrawalNote),
+        h(
+          'label',
+          { class: 'check' },
+          traderVisible,
+          ' Show trader card on dashboard',
+        ),
         error,
         h('button', { class: 'primary' }, 'Save settings'),
       ),
+      traderSettings(),
     ];
   },
   audit: () => [
@@ -746,7 +1266,7 @@ async function userView(id) {
   const manage = (action, extra = {}) =>
     call('/admin/user', { userId: id, action, ...extra });
   const buttons =
-    !id || user.deleted
+    !id || user.deleted || (user.admin && data.identity)
       ? []
       : [
           h(
@@ -805,29 +1325,30 @@ async function userView(id) {
             },
             'Sign out devices',
           ),
-          h(
-            'button',
-            {
-              onclick: () =>
-                ask(
-                  user.admin
-                    ? {
-                        title: 'Remove admin access',
-                        text: 'The Admin menu is hidden from this user in the app.',
-                        action: 'Remove admin',
-                        danger: true,
-                        submit: () => manage('revoke-admin'),
-                      }
-                    : {
-                        title: 'Make admin',
-                        text: 'The user sees the Admin menu in the app. They still need the admin key to unlock it.',
-                        action: 'Make admin',
-                        submit: () => manage('grant-admin'),
-                      },
-                ),
-            },
-            user.admin ? 'Remove admin' : 'Make admin',
-          ),
+          !data.identity &&
+            h(
+              'button',
+              {
+                onclick: () =>
+                  ask(
+                    user.admin
+                      ? {
+                          title: 'Remove admin access',
+                          text: 'The Admin menu is hidden from this user in the app.',
+                          action: 'Remove admin',
+                          danger: true,
+                          submit: () => manage('revoke-admin'),
+                        }
+                      : {
+                          title: 'Make admin',
+                          text: 'The user sees the Admin menu in the app. They still need the admin key to unlock it.',
+                          action: 'Make admin',
+                          submit: () => manage('grant-admin'),
+                        },
+                  ),
+              },
+              user.admin ? 'Remove admin' : 'Make admin',
+            ),
           h(
             'button',
             {
@@ -899,7 +1420,8 @@ async function userView(id) {
     h(
       'div',
       { class: 'cards' },
-      stat('Available', money(w.balance), true),
+      stat('Balance', money(w.balance), true),
+      stat('Available to spend', money(w.available)),
       stat('Deposits', money(w.deposit)),
       stat('Trading P/L', money(w.profit, currency, true)),
       stat('Other income', money(w.income)),
@@ -990,7 +1512,10 @@ async function userView(id) {
             e.kind === 'withdraw' || e.kind === 'expense'
               ? -e.amount
               : e.amount;
-          const pending = e.kind === 'withdraw' && e.status === 'pending';
+          const pending =
+            e.status === 'pending' &&
+            ((e.kind === 'withdraw' && can('withdrawals')) ||
+              (e.kind === 'deposit' && can('deposits')));
           const canReverse =
             ['completed', 'approved'].includes(e.status) &&
             !e.reverses &&
@@ -1024,29 +1549,7 @@ async function userView(id) {
             td(money(value, currency, true), 1, value < 0 ? 'neg' : 'pos'),
             td(
               pending
-                ? h(
-                    'span',
-                    {},
-                    h(
-                      'button',
-                      {
-                        class: 'plain',
-                        onclick: () =>
-                          review({ ...e, user_id: id }, 'approved'),
-                      },
-                      'Approve',
-                    ),
-                    ' ',
-                    h(
-                      'button',
-                      {
-                        class: 'plain danger',
-                        onclick: () =>
-                          review({ ...e, user_id: id }, 'declined'),
-                      },
-                      'Decline',
-                    ),
-                  )
+                ? reviewActions({ ...e, user_id: id, name: user.name })
                 : canReverse
                 ? h(
                     'button',
@@ -1083,23 +1586,42 @@ async function userView(id) {
 }
 
 async function render() {
-  if (!key || !data) return;
+  if (!signedIn() || !data) return;
   const turn = ++draw;
-  const [page, id] = (location.hash.slice(1) || 'overview').split('/');
+  const [requested, id] = (location.hash.slice(1) || 'overview').split('/');
+  const menu = Object.entries(pages).filter(([page]) => can(page));
+  const requestedMenu = requested === 'user' ? 'users' : requested;
+  const page =
+    Object.hasOwn(pages, requestedMenu) && can(requestedMenu)
+      ? requested
+      : menu[0]?.[0];
   let content;
   try {
     content =
       page === 'user'
         ? await userView(Number(id))
-        : (views[page] || views.overview)();
+        : page
+        ? views[page]()
+        : [
+            head('No menus assigned'),
+            h(
+              'p',
+              { class: 'muted' },
+              'Contact the administrator to request access.',
+            ),
+          ];
   } catch (err) {
     content = [
       head('Could not load'),
       h('div', { class: 'error' }, err.message),
     ];
   }
-  if (turn !== draw || !key) return;
-  const active = page === 'user' ? 'users' : views[page] ? page : 'overview';
+  if (turn !== draw || !signedIn()) return;
+  const active = page === 'user' ? 'users' : page;
+  const counts = {
+    withdrawals: data.pending.length,
+    deposits: data.pendingDeposits.length,
+  };
   app.replaceChildren(
     h(
       'div',
@@ -1110,51 +1632,80 @@ async function render() {
         h(
           'div',
           { class: 'brand' },
-          data.settings.name,
+          logo(),
+          data.settings?.name ?? 'Cash',
           h('span', { class: 'badge' }, 'Demo'),
         ),
+        h('div', { class: 'nav-label' }, 'Menu'),
         h(
           'nav',
           { 'aria-label': 'Admin' },
-          Object.entries(pages).map(([p, label]) =>
+          menu.map(([p, label]) =>
             h(
               'a',
               {
                 href: '#' + p,
                 'aria-current': p === active ? 'page' : undefined,
               },
-              label,
-              p === 'withdrawals' && data.pending.length
-                ? h('span', { class: 'count' }, data.pending.length)
-                : null,
+              icon(p),
+              h('span', { class: 'nav-text' }, label),
+              counts[p] ? h('span', { class: 'count' }, counts[p]) : null,
             ),
           ),
         ),
-        h('button', { onclick: () => signOut() }, 'Lock console'),
+        h(
+          'div',
+          { class: 'side-foot' },
+          h(
+            'div',
+            { class: 'who' },
+            avatar(data.identity?.email ?? 'Admin'),
+            h(
+              'div',
+              { class: 'manager-identity' },
+              h('b', {}, data.identity ? 'Manager' : 'Administrator'),
+              h(
+                'span',
+                { class: 'small' },
+                data.identity?.email ?? 'Full access',
+              ),
+            ),
+          ),
+          h(
+            'button',
+            {
+              class: 'icon-button',
+              title: data.identity ? 'Sign out' : 'Lock console',
+              'aria-label': data.identity ? 'Sign out' : 'Lock console',
+              onclick: () => signOut(),
+            },
+            icon(data.identity ? 'logout' : 'lock'),
+          ),
+        ),
       ),
       h('main', {}, content),
     ),
   );
 }
 addEventListener('hashchange', async () => {
-  if (!key) return;
+  if (!signedIn()) return;
   if (dialog.open) dialog.close();
   await reload().catch(err => toast(err.message));
   render();
 });
-// Refresh lists in the background, but never redraw a page with a form on it.
+// Refresh queues in the background without replacing open forms.
 setInterval(async () => {
   const page = location.hash.slice(1) || 'overview';
-  if (
-    !key ||
-    document.hidden ||
-    dialog.open ||
-    !['overview', 'withdrawals'].includes(page)
-  )
-    return;
+  if (!signedIn() || document.hidden || dialog.open) return;
   try {
+    const previous = data?.identity?.permissions.join();
     await reload();
-    if (!dialog.open && (location.hash.slice(1) || 'overview') === page)
+    if (
+      !dialog.open &&
+      (location.hash.slice(1) || 'overview') === page &&
+      (['overview', 'deposits', 'withdrawals', 'support'].includes(page) ||
+        previous !== data?.identity?.permissions.join())
+    )
       render();
   } catch {}
 }, 10000);

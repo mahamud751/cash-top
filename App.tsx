@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Animated,
   AppState,
   Image,
   Switch,
@@ -18,7 +19,11 @@ import {
   type TextInputProps,
   View,
 } from 'react-native';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import {
+  SafeAreaProvider,
+  SafeAreaView,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
 import { launchImageLibrary } from 'react-native-image-picker';
 import { minute, simulatedCandles, timeframes } from './src/Candles';
 import { CandleChart, Chart, Icon, IconName } from './src/Visuals';
@@ -59,8 +64,19 @@ import {
   type Wallet,
 } from './src/Wallet';
 
-type FieldProps = TextInputProps & { label: string };
-type Tab = 'Wallet' | 'Home' | 'Trade' | 'Activity' | 'Profile' | 'Admin';
+type FieldProps = TextInputProps & {
+  label: string;
+  icon?: IconName;
+  hint?: string;
+};
+type Tab =
+  | 'Wallet'
+  | 'Home'
+  | 'Trade'
+  | 'Activity'
+  | 'Profile'
+  | 'Support'
+  | 'Admin';
 let api = __DEV__ ? 'http://127.0.0.1:4100' : 'https://topup.crazysolve.com';
 const ink = '#10201b',
   muted = '#66736e',
@@ -91,6 +107,7 @@ const nav: Record<Tab, IconName> = {
   Trade: 'trade',
   Activity: 'activity',
   Profile: 'user',
+  Support: 'message',
   Admin: 'admin',
 };
 // Keeps the server's original message next to the translated one.
@@ -152,34 +169,57 @@ function Button({
   label,
   onPress,
   busy = false,
+  disabled = false,
 }: {
   label: string;
   onPress: () => void;
   busy?: boolean;
+  disabled?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
-      disabled={busy}
+      disabled={busy || disabled}
       onPress={onPress}
-      accessibilityState={{ disabled: busy, busy }}
+      accessibilityState={{ disabled: busy || disabled, busy }}
       style={({ pressed }) => [
         s.primary,
         pressed && s.pressed,
-        busy && s.disabled,
+        (busy || disabled) && s.disabled,
       ]}
     >
       <Text style={s.primaryText}>{busy ? t('wait') : label}</Text>
     </Pressable>
   );
 }
-function Field({ label, style, secureTextEntry, ...props }: FieldProps) {
+function Field({
+  label,
+  icon,
+  hint,
+  style,
+  secureTextEntry,
+  ...props
+}: FieldProps) {
   const [focused, setFocused] = useState(false);
   const [shown, setShown] = useState(false);
   return (
     <View style={s.field}>
-      <Text style={s.fieldLabel}>{label}</Text>
-      <View style={[s.inputBox, focused && s.inputFocused]}>
+      <View style={s.between}>
+        <Text style={s.fieldLabel}>{label}</Text>
+        {hint ? <Text style={s.fieldHint}>{hint}</Text> : null}
+      </View>
+      <View
+        style={[
+          s.inputBox,
+          props.multiline && s.inputBoxMultiline,
+          focused && s.inputFocused,
+        ]}
+      >
+        {icon && (
+          <View style={props.multiline ? s.fieldIconTop : s.fieldIcon}>
+            <Icon name={icon} size={18} color={focused ? accent : muted} />
+          </View>
+        )}
         <TextInput
           accessibilityLabel={label}
           placeholderTextColor="#9aa5a0"
@@ -260,7 +300,9 @@ function Activity({
     if (last?.label === label) last.entries.push(e);
     else groups.push({ label, entries: [e] });
   }
-  const values = entries.filter(e => e.status !== 'declined').map(entryValue);
+  const values = entries
+    .filter(e => e.status === 'completed' || e.status === 'approved')
+    .map(entryValue);
   const sum = (list: number[]) => list.reduce((n, v) => n + v, 0);
   const totals = [
     [t('activity.in'), sum(values.filter(v => v > 0)), 'deposit'],
@@ -466,16 +508,38 @@ function Performance({
     </View>
   );
 }
-function SimulatedMarket() {
+function SimulatedMarket({ rate }: { rate: number }) {
   const [step, setStep] = useState<number>(timeframes[0].step);
   const [now, setNow] = useState(Date.now);
   const [width, setWidth] = useState(0);
   const [selectedTime, setSelectedTime] = useState<number | null>(null);
+  // The latest price moves every second.
   useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), minute / 4);
+    const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
   }, []);
-  const candles = simulatedCandles(now, step);
+  // The chart fades and slides in whenever the timeframe changes.
+  const enter = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    enter.setValue(0);
+    Animated.timing(enter, {
+      toValue: 1,
+      duration: 450,
+      useNativeDriver: true,
+    }).start();
+  }, [enter, step]);
+  const candles = simulatedCandles(now, step, 32, rate);
+  // The price flashes green or red for a moment when it ticks up or down.
+  const latest = candles[candles.length - 1].close;
+  const previous = useRef(latest);
+  const [tick, setTick] = useState<'up' | 'down' | null>(null);
+  useEffect(() => {
+    if (Math.abs(latest - previous.current) < 0.005) return;
+    setTick(latest > previous.current ? 'up' : 'down');
+    previous.current = latest;
+    const timer = setTimeout(() => setTick(null), 600);
+    return () => clearTimeout(timer);
+  }, [latest]);
   const found = candles.findIndex(c => c.time === selectedTime);
   const shown = candles[found < 0 ? candles.length - 1 : found];
   const change = ((shown.close - shown.open) / shown.open) * 100;
@@ -507,7 +571,15 @@ function SimulatedMarket() {
         <Text style={s.simulatedText}>{t('market.simulated')}</Text>
       </View>
       <View>
-        <Text style={s.figure}>{digits(shown.close.toFixed(2))}</Text>
+        <Text
+          style={[
+            s.figure,
+            found < 0 && tick === 'up' && s.credit,
+            found < 0 && tick === 'down' && s.debit,
+          ]}
+        >
+          {digits(shown.close.toFixed(2))}
+        </Text>
         <Text style={[s.small, change < 0 ? s.debit : s.credit]}>
           {t('market.change', {
             change: (change < 0 ? '−' : '+') + Math.abs(change).toFixed(2),
@@ -532,12 +604,25 @@ function SimulatedMarket() {
             setSelectedTime(tapped === selectedTime ? null : tapped);
           }}
         >
-          <View pointerEvents="none">
+          <Animated.View
+            pointerEvents="none"
+            style={{
+              opacity: enter,
+              transform: [
+                {
+                  translateY: enter.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [12, 0],
+                  }),
+                },
+              ],
+            }}
+          >
             <CandleChart
               candles={candles}
               selected={found < 0 ? null : found}
             />
-          </View>
+          </Animated.View>
         </Pressable>
         <View style={s.axis}>
           {[high, (high + low) / 2, low].map((price, i) => (
@@ -783,12 +868,6 @@ function ProfileEditor({
   const [linkDraft, setLinkDraft] = useState<string | null>(null);
   const [showLink, setShowLink] = useState(false);
   const [failed, setFailed] = useState('');
-  const [passwords, setPasswords] = useState({
-    current: '',
-    password: '',
-    confirm: '',
-  });
-  const [passwordError, setPasswordError] = useState('');
   const details = draft ?? {
     name: wallet.name ?? '',
     phone: wallet.phone ?? '',
@@ -807,29 +886,6 @@ function ProfileEditor({
     if (!image) return;
     mutate('/profile/upload', { image }, () =>
       Alert.alert(t('profile.photoUpdated')),
-    );
-  }
-
-  function changePassword() {
-    setPasswordError('');
-    if (passwords.password.length < 8) {
-      setPasswordError(t('profile.tooShort'));
-      return;
-    }
-    if (passwords.password !== passwords.confirm) {
-      setPasswordError(t('profile.mismatch'));
-      return;
-    }
-    mutate(
-      '/profile/password',
-      { current: passwords.current, password: passwords.password },
-      () => {
-        setPasswords({ current: '', password: '', confirm: '' });
-        Alert.alert(
-          t('profile.passwordChanged'),
-          t('profile.passwordChangedBody'),
-        );
-      },
     );
   }
 
@@ -969,48 +1025,6 @@ function ProfileEditor({
       </View>
 
       <View style={s.card}>
-        <Text style={s.section}>{t('profile.password')}</Text>
-        <Field
-          label={t('profile.current')}
-          value={passwords.current}
-          secureTextEntry
-          autoCapitalize="none"
-          autoComplete="current-password"
-          editable={!busy}
-          onChangeText={current => setPasswords({ ...passwords, current })}
-        />
-        <Field
-          label={t('profile.new')}
-          value={passwords.password}
-          secureTextEntry
-          autoCapitalize="none"
-          autoComplete="new-password"
-          maxLength={128}
-          editable={!busy}
-          onChangeText={password => setPasswords({ ...passwords, password })}
-        />
-        <Field
-          label={t('profile.confirm')}
-          value={passwords.confirm}
-          secureTextEntry
-          autoCapitalize="none"
-          autoComplete="new-password"
-          maxLength={128}
-          editable={!busy}
-          onChangeText={confirm => setPasswords({ ...passwords, confirm })}
-        />
-        {!!passwordError && (
-          <Text accessibilityRole="alert" style={s.error}>
-            {passwordError}
-          </Text>
-        )}
-        <Button
-          label={t('profile.password')}
-          busy={busy}
-          onPress={changePassword}
-        />
-      </View>
-      <View style={s.card}>
         <Text style={s.section}>{t('profile.language')}</Text>
         <LanguageChoices />
       </View>
@@ -1115,6 +1129,35 @@ function AdminSettings({
           />
         </View>
       ))}
+      {(['deposit', 'withdraw'] as const).map(kind => (
+        <Field
+          key={kind}
+          label={t(`admin.instructions.${kind}`)}
+          value={current.instructions?.[kind] ?? ''}
+          maxLength={1000}
+          multiline
+          style={s.multiline}
+          editable={!busy}
+          onChangeText={value =>
+            update({
+              instructions: {
+                deposit: current.instructions?.deposit ?? '',
+                withdraw: current.instructions?.withdraw ?? '',
+                [kind]: value,
+              },
+            })
+          }
+        />
+      ))}
+      <View style={s.between}>
+        <Text style={s.bold}>{t('admin.traderVisible')}</Text>
+        <Switch
+          accessibilityLabel={t('admin.traderVisible')}
+          value={current.traderVisible !== false}
+          disabled={busy}
+          onValueChange={traderVisible => update({ traderVisible })}
+        />
+      </View>
       <Text style={s.bold}>{t('admin.presets')}</Text>
       <Text style={s.small}>{t('admin.presetsNote')}</Text>
       {currencies.map(code => (
@@ -1415,10 +1458,18 @@ function AdminAccounting({
 }
 function Dashboard({ onSignOut }: { onSignOut: () => void }) {
   useLanguage();
+  const insets = useSafeAreaInsets();
   const [panel, setPanel] = useState<
     'menu' | 'currency' | 'notifications' | null
   >(null);
   const screenName = (name: Tab) => t(`tab.${name}`);
+  const [supportOpen, setSupportOpen] = useState(false);
+  const [supportDraft, setSupportDraft] = useState({
+    email: '',
+    phone: '',
+    note: '',
+  });
+  const supportSubmission = useRef({ details: '', token: '' });
   const [selection, selectCurrency] = useState<Currency | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [tab, setTab] = useState<Tab>('Home'),
@@ -1432,6 +1483,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
     [admin, setAdmin] = useState(false),
     [userId, setUserId] = useState(0),
     [percent, setPercent] = useState(''),
+    [applyRate, setApplyRate] = useState(true),
     [hidden, hide] = useState(false),
     [error, setError] = useState('');
   const submission = useRef({ details: '', token: '' });
@@ -1570,6 +1622,35 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
     );
     setAction(a);
   }
+  function openSupport() {
+    if (lock.current) return;
+    setError('');
+    setSupportDraft({
+      email: tab === 'Admin' ? '' : wallet?.email ?? '',
+      phone:
+        tab === 'Admin' || wallet?.phone?.startsWith('ID-')
+          ? ''
+          : wallet?.phone ?? '',
+      note: '',
+    });
+    supportSubmission.current.details = '';
+    setSupportOpen(true);
+  }
+  function sendSupport() {
+    const details = JSON.stringify(supportDraft);
+    if (details !== supportSubmission.current.details) {
+      supportSubmission.current = { details, token: newToken() };
+    }
+    mutate(
+      '/support',
+      { ...supportDraft, requestId: supportSubmission.current.token },
+      () => {
+        setSupportOpen(false);
+        setSupportDraft({ email: '', phone: '', note: '' });
+        setTab('Support');
+      },
+    );
+  }
   function submit() {
     if (!action || !wallet || actionCurrency.current !== currency) return;
     const p = parseAmount(amount, currency);
@@ -1597,7 +1678,13 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
               ? 'alert.depositTitle'
               : 'alert.tradeTitle',
           ),
-          t(action === 'withdraw' ? 'alert.withdrawBody' : 'alert.updatedBody'),
+          t(
+            action === 'withdraw'
+              ? 'alert.withdrawBody'
+              : action === 'deposit'
+              ? 'alert.depositBody'
+              : 'alert.updatedBody',
+          ),
         );
       },
     );
@@ -1634,7 +1721,9 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
   );
   const pending =
     wallet?.events.filter(
-      e => e.kind === 'withdraw' && e.status === 'pending',
+      e =>
+        (e.kind === 'withdraw' || e.kind === 'deposit') &&
+        e.status === 'pending',
     ) || [];
   const err = error ? (
     <Text accessibilityRole="alert" style={s.error}>
@@ -1718,6 +1807,13 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
                   <Text style={s.figure}>
                     {money(wallet.balance, currency)}
                   </Text>
+                  {!!wallet.reserved && (
+                    <Text style={s.small}>
+                      {t('wallet.pendingWithdrawal', {
+                        amount: money(wallet.reserved, currency),
+                      })}
+                    </Text>
+                  )}
                 </View>
                 <View style={s.actions}>
                   {actions.map(
@@ -1786,32 +1882,38 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
             )}
             {tab === 'Trade' && (
               <>
-                <View style={s.darkCard}>
-                  <Text style={s.light}>{t('trade.rateLabel')}</Text>
-                  <Text
-                    style={[
-                      s.balance,
-                      wallet.rate < 0 ? s.heroLoss : s.heroGain,
-                    ]}
-                  >
-                    {rateText(wallet.rate)}
-                  </Text>
-                  <Text style={s.light}>{t('trade.rateNote')}</Text>
-                </View>
-                {settings.features.trade ? (
-                  <Button
-                    label={t('trade.place')}
-                    onPress={() => open('trade')}
-                  />
-                ) : (
-                  <Text style={s.body}>{t('trade.disabled')}</Text>
-                )}
-                <SimulatedMarket />
+                <SimulatedMarket rate={wallet.rate} />
                 <Performance wallet={wallet} currency={currency} tradesOnly />
               </>
             )}
             {tab === 'Activity' && (
               <Activity wallet={wallet} currency={currency} />
+            )}
+            {tab === 'Support' && (
+              <>
+                <Button label={t('support.contact')} onPress={openSupport} />
+                {!wallet.support?.length && <Empty text={t('support.empty')} />}
+                {wallet.support?.map(ticket => (
+                  <View key={ticket.id} style={s.card}>
+                    <View style={s.between}>
+                      <Text style={s.bold}>
+                        {t('support.request', { id: digits(ticket.id) })}
+                      </Text>
+                      <Text style={s.link}>
+                        {t(`support.status.${ticket.status}`)}
+                      </Text>
+                    </View>
+                    <Text style={s.small}>{day(ticket.time)}</Text>
+                    <Text style={s.body}>{ticket.note}</Text>
+                    {!!ticket.reply && (
+                      <>
+                        <Text style={s.bold}>{t('support.reply')}</Text>
+                        <Text style={s.body}>{ticket.reply}</Text>
+                      </>
+                    )}
+                  </View>
+                ))}
+              </>
             )}
             {tab === 'Admin' &&
               isAdmin &&
@@ -1915,20 +2017,79 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
                       style={s.input}
                       value={percent}
                       onChangeText={setPercent}
+                      editable={!busy && !wallet.rateChangedToday}
                       placeholder={t('admin.rateHint')}
                     />
+                    <View style={s.between}>
+                      <Text style={s.bold}>{t('admin.applyNow')}</Text>
+                      <Switch
+                        accessibilityLabel={t('admin.applyNow')}
+                        value={applyRate}
+                        disabled={busy || wallet.rateChangedToday}
+                        onValueChange={setApplyRate}
+                      />
+                    </View>
+                    {wallet.rateChangedToday && (
+                      <Text style={s.small}>{t('admin.rateLocked')}</Text>
+                    )}
                     <Button
                       label={t('admin.saveRate')}
                       busy={busy}
+                      disabled={wallet.rateChangedToday}
                       onPress={() => {
                         if (!/^[+-]?\d+(\.\d{1,2})?$/.test(percent.trim()))
                           return setError(t('admin.rateInvalid'));
                         mutate(
                           '/admin/rate',
-                          { rate: Math.round(Number(percent) * 100) },
-                          () => Alert.alert(t('admin.rateSaved')),
+                          {
+                            rate: Math.round(Number(percent) * 100),
+                            apply: applyRate,
+                          },
+                          next =>
+                            Alert.alert(
+                              t('admin.rateSaved'),
+                              next.autoTrade
+                                ? t('admin.autoDone', {
+                                    count: next.autoTrade.users,
+                                    total: pnl(next.autoTrade.total, 'BDT'),
+                                  })
+                                : undefined,
+                            ),
                         );
                       }}
+                    />
+                    <Text style={s.body}>
+                      {t('admin.autoNote', { rate: rateText(wallet.rate) })}
+                    </Text>
+                    <Button
+                      label={t('admin.autoRun')}
+                      busy={busy}
+                      onPress={() =>
+                        Alert.alert(
+                          t('admin.autoRun'),
+                          t('admin.autoConfirm', {
+                            rate: rateText(wallet.rate),
+                          }),
+                          [
+                            { text: t('cancel'), style: 'cancel' },
+                            {
+                              text: t('admin.autoRun'),
+                              onPress: () =>
+                                mutate('/admin/autotrade', {}, next =>
+                                  Alert.alert(
+                                    t('admin.autoDone', {
+                                      count: next.autoTrade?.users ?? 0,
+                                      total: pnl(
+                                        next.autoTrade?.total ?? 0,
+                                        'BDT',
+                                      ),
+                                    }),
+                                  ),
+                                ),
+                            },
+                          ],
+                        )
+                      }
                     />
                     {err}
                   </View>
@@ -1979,6 +2140,18 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
           </>
         )}
       </ScrollView>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t('support.contact')}
+        onPress={openSupport}
+        style={({ pressed }) => [
+          s.supportButton,
+          { right: insets.right + 20, bottom: insets.bottom + 16 },
+          pressed && s.pressed,
+        ]}
+      >
+        <Icon name="message" color="#fff" size={24} />
+      </Pressable>
       <Modal
         visible={panel !== null}
         transparent
@@ -2077,6 +2250,94 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
         </SafeAreaView>
       </Modal>
       <Modal
+        visible={supportOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => {
+          if (!busy) setSupportOpen(false);
+        }}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={s.overlay}
+        >
+          <SafeAreaView edges={['bottom']} style={s.sheet}>
+            <View style={s.handle} />
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={s.sheetContent}
+            >
+              <View style={s.supportHead}>
+                <View style={s.supportBadge}>
+                  <Icon name="message" color={accent} size={22} />
+                </View>
+                <View style={s.supportHeadText}>
+                  <Text style={s.section}>{t('support.contact')}</Text>
+                  <Text style={s.sheetNote}>{t('support.subtitle')}</Text>
+                </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t('a11y.close')}
+                  disabled={busy}
+                  hitSlop={8}
+                  onPress={() => setSupportOpen(false)}
+                  style={({ pressed }) => [s.sheetClose, pressed && s.pressed]}
+                >
+                  <Icon name="close" size={18} color={ink} />
+                </Pressable>
+              </View>
+              <Field
+                label={t('support.email')}
+                icon="mail"
+                value={supportDraft.email}
+                autoCapitalize="none"
+                editable={!busy}
+                keyboardType="email-address"
+                maxLength={254}
+                onChangeText={email =>
+                  setSupportDraft({ ...supportDraft, email })
+                }
+              />
+              <Field
+                label={t('support.phone')}
+                icon="phone"
+                value={supportDraft.phone}
+                editable={!busy}
+                keyboardType="phone-pad"
+                maxLength={30}
+                onChangeText={phone =>
+                  setSupportDraft({ ...supportDraft, phone })
+                }
+              />
+              <Field
+                label={t('support.note')}
+                hint={`${supportDraft.note.length}/1000`}
+                placeholder={t('support.placeholder')}
+                value={supportDraft.note}
+                editable={!busy}
+                multiline
+                maxLength={1000}
+                style={s.multiline}
+                onChangeText={note =>
+                  setSupportDraft({ ...supportDraft, note })
+                }
+              />
+              {err}
+              <Button
+                label={t('support.send')}
+                onPress={sendSupport}
+                busy={busy}
+                disabled={
+                  !supportDraft.email.trim() ||
+                  !supportDraft.phone.trim() ||
+                  !supportDraft.note.trim()
+                }
+              />
+            </ScrollView>
+          </SafeAreaView>
+        </KeyboardAvoidingView>
+      </Modal>
+      <Modal
         visible={action !== null && actionCurrency.current === currency}
         transparent
         animationType="slide"
@@ -2119,6 +2380,12 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
                     : 'sheet.withdrawNote',
                 )}
               </Text>
+              {(action === 'deposit' || action === 'withdraw') &&
+                !!settings.instructions?.[action] && (
+                  <Text style={s.sheetNote} selectable>
+                    {settings.instructions[action]}
+                  </Text>
+                )}
               {action === 'deposit' ? (
                 <View style={s.presets}>
                   {settings.presets[currency].map(n => (
@@ -2146,7 +2413,10 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
                   />
                   <Text style={s.small}>
                     {t('sheet.available', {
-                      amount: money(wallet?.balance || 0, currency),
+                      amount: money(
+                        wallet?.available ?? wallet?.balance ?? 0,
+                        currency,
+                      ),
                     })}
                   </Text>
                 </>
@@ -2254,7 +2524,7 @@ export default function App() {
 }
 const s = S.create({
   app: { flex: 1, backgroundColor: '#f5f7f6' },
-  homePage: { flexGrow: 1, paddingTop: 18, paddingBottom: 16, gap: 20 },
+  homePage: { flexGrow: 1, paddingTop: 18, gap: 20 },
   dashboard: { backgroundColor: '#e0eaf4' },
   topbar: {
     paddingHorizontal: 20,
@@ -2290,6 +2560,21 @@ const s = S.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  supportButton: {
+    position: 'absolute',
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#17354d',
+    elevation: 4,
+    shadowColor: '#17354d',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.25,
+    shadowRadius: 5,
+  },
+  multiline: { minHeight: 120, paddingVertical: 14, textAlignVertical: 'top' },
   noticeDot: {
     position: 'absolute',
     width: 8,
@@ -2336,7 +2621,7 @@ const s = S.create({
   center: { justifyContent: 'center' },
   centerText: { textAlign: 'center' },
   spacer: { flex: 1 },
-  page: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 32, gap: 16 },
+  page: { paddingHorizontal: 20, paddingTop: 10, paddingBottom: 88, gap: 16 },
   // Header
   header: {
     flexDirection: 'row',
@@ -2709,6 +2994,10 @@ const s = S.create({
     borderRadius: 15,
   },
   inputFocused: { borderColor: accent },
+  inputBoxMultiline: { alignItems: 'flex-start' },
+  fieldIcon: { marginRight: 10 },
+  fieldIconTop: { marginRight: 10, marginTop: 15 },
+  fieldHint: { color: muted, fontSize: 12, fontVariant: ['tabular-nums'] },
   fieldInput: {
     flex: 1,
     minHeight: 52,
@@ -2769,4 +3058,22 @@ const s = S.create({
   },
   sheetNote: { fontSize: 14, lineHeight: 21, color: muted },
   sheetContent: { gap: 16, paddingBottom: 4 },
+  supportHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  supportBadge: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#e2f1e9',
+  },
+  supportHeadText: { flex: 1, gap: 4 },
+  sheetClose: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#e8edeb',
+  },
 });

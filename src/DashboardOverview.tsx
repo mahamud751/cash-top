@@ -153,39 +153,61 @@ export function DashboardOverview({
           <Text numberOfLines={2} adjustsFontSizeToFit style={d.name}>
             {name}
           </Text>
-          <Text style={d.id}>{t('dash.referNo', { id: digits(wallet.userId ?? '—') })}</Text>
+          <Text style={d.id}>
+            {t('dash.referNo', { id: digits(wallet.userId ?? '—') })}
+          </Text>
         </Pressable>
       </View>
-      <Pressable onPress={onTrade} accessibilityRole="button" style={d.trader}>
-        <Avatar
-          key={trader?.photo}
-          uri={photoUri(trader?.photo)}
-          name={deskName}
-        />
-        <View style={d.details}>
-          <View style={d.line}>
-            <Text adjustsFontSizeToFit numberOfLines={2} style={d.traderName}>
-              {deskName}
+      {wallet.settings?.traderVisible !== false && (
+        <Pressable
+          onPress={onTrade}
+          accessibilityRole="button"
+          style={d.trader}
+        >
+          <Avatar
+            key={trader?.photo}
+            uri={photoUri(trader?.photo)}
+            name={deskName}
+          />
+          <View style={d.details}>
+            <View style={d.line}>
+              <Text adjustsFontSizeToFit numberOfLines={2} style={d.traderName}>
+                {deskName}
+              </Text>
+              <View style={d.pills}>
+                <Text numberOfLines={2} adjustsFontSizeToFit style={d.demo}>
+                  {trader?.market} · {t('home.demo')}
+                </Text>
+                {wallet.settings?.features.trade === false ? (
+                  <Text style={[d.status, d.statusOff]}>
+                    {t('home.tradingOff')}
+                  </Text>
+                ) : (
+                  <View style={d.status}>
+                    <View style={d.liveDot} />
+                    <Text style={d.statusText}>{t('home.tradingLive')}</Text>
+                  </View>
+                )}
+              </View>
+            </View>
+            <Text style={d.caption}>
+              {trader?.title || t('home.simulated')}
             </Text>
-            <Text numberOfLines={2} adjustsFontSizeToFit style={d.demo}>
-              {trader?.market} · {t('home.demo')}
+            <Text style={d.result}>
+              {t('home.success')}{' '}
+              {settled.length
+                ? digits(Math.round((wins * 100) / settled.length)) + '%'
+                : '—'}{' '}
+              ·{' '}
+              {wallet.settings?.features.trade === false
+                ? t('home.tradingOff')
+                : t(settled.length === 1 ? 'home.trade' : 'home.trades', {
+                    count: settled.length,
+                  })}
             </Text>
           </View>
-          <Text style={d.caption}>{trader?.title || t('home.simulated')}</Text>
-          <Text style={d.result}>
-            {t('home.success')}{' '}
-            {settled.length
-              ? digits(Math.round((wins * 100) / settled.length)) + '%'
-              : '—'}{' '}
-            ·{' '}
-            {wallet.settings?.features.trade === false
-              ? t('home.tradingOff')
-              : t(settled.length === 1 ? 'home.trade' : 'home.trades', {
-                  count: settled.length,
-                })}
-          </Text>
-        </View>
-      </Pressable>
+        </Pressable>
+      )}
       <View style={d.panel}>
         <View style={d.line}>
           <Text style={d.title}>{t('home.pnl')}</Text>
@@ -334,7 +356,6 @@ const d = StyleSheet.create({
   details: { flex: 1, gap: 4 },
   traderName: { flex: 1, fontSize: 18, fontWeight: '700', color: navy },
   demo: {
-    maxWidth: '49%',
     fontSize: 11,
     color: teal,
     fontWeight: '700',
@@ -357,6 +378,30 @@ const d = StyleSheet.create({
     gap: 14,
   },
   title: { color: navy, fontSize: 18, fontWeight: '800' },
+  pills: { alignItems: 'flex-end', gap: 6, maxWidth: '49%' },
+  status: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#d5eee6',
+    borderRadius: 15,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    overflow: 'hidden',
+  },
+  statusOff: {
+    backgroundColor: '#f3dcd8',
+    color: '#a5403f',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  statusText: { color: '#17725f', fontSize: 11, fontWeight: '700' },
+  liveDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: '#1f9d78',
+  },
   period: {
     backgroundColor: '#cbddeb',
     color: '#315c73',

@@ -243,7 +243,7 @@ export function createAuth(db, take) {
       return { ok: true };
     },
     // Applies one admin change to an account and returns its audit label.
-    async manage(user, data, record) {
+    async manage(user, data, record, authorize) {
       check(user.id !== 0, 'The original demo wallet has no account');
       const row = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
       check(!row.deleted, 'This account was deleted');
@@ -308,6 +308,12 @@ export function createAuth(db, take) {
         };
       } else throw new HttpError(400, 'Unknown action');
       db.exec('BEGIN IMMEDIATE');
+      authorize();
+      check(
+        !db.prepare('SELECT deleted FROM users WHERE id=?').get(user.id)
+          .deleted,
+        'This account was deleted',
+      );
       apply();
       record(label);
       db.exec('COMMIT');

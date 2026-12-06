@@ -27,17 +27,19 @@ Behind a reverse proxy that appends the client address to X-Forwarded-For, set C
 
 ## Admin website
 
-Open `/console` on the server (locally http://127.0.0.1:4100/console) and enter the admin key. The console covers users, withdrawals, the shared trade rate, app settings, accounting and the audit log, with CSV export. Admins can edit, block, sign out, reset the password of or delete an account. Deleting removes personal details and keeps an anonymous ledger. The key is kept in memory and forgotten when the page reloads. Serve it only over HTTPS and restrict `/console` and `/admin/` at the proxy where possible; the mobile Admin tab also uses `/admin/`.
+Open `/console` on the server (locally http://127.0.0.1:4100/console) and enter the admin key. The console covers users, deposit and withdrawal approvals, the shared trade rate, app settings, support requests, accounting, and the audit log, with CSV export. The administrator creates manager accounts under **Managers and permissions** and assigns which menus and actions each manager can use. Managers use **Manager sign-in** with their email and password. Admins can edit, block, sign out, reset the password of or delete an account. Deleting removes personal details and keeps an anonymous ledger. The key is kept in memory and forgotten when the page reloads. Serve it only over HTTPS and restrict `/console` and `/admin/` at the proxy where possible; the mobile Admin tab also uses `/admin/`.
 
 ## Demo controls
 
 The server prints its generated admin key when it starts. Enter that key under Admin. Set CASH_ADMIN_PIN before starting the server to supply your own key. CASH_DB overrides the database location (default server/cash.sqlite).
 
-- Deposit adds a selected bKash preset to the demo wallet.
+- Deposit submits a selected preset for review. Approval credits the demo wallet.
 - Trade shows the administrator's signed return before confirmation. A ৳1,000 stake at +6.25% credits ৳62.50. The server settles the signed result in integer paisa, rounding its absolute value to the nearest paisa. A rate change invalidates a stale trade quote.
-- Withdraw immediately reserves the requested amount. Approval finalizes the reservation. Declining restores the amount. Activity shows the decision.
+- A withdrawal request reserves the amount against new withdrawals and trades. Approval deducts it from the wallet balance. Declining releases the reservation. Activity shows pending requests and decisions.
 - The app refreshes from the shared API while in the foreground and when brought back to the foreground. Pull down to refresh on demand.
-- Admin can edit the in-app name, default currency, enabled features, and deposit presets. Android and iOS launcher labels are build-time settings.
+- App settings control the in-app name, default currency, enabled features, deposit presets, payment instructions, and the dashboard trader card. The trader name, title, market, and photo are editable for each currency. Android and iOS launcher labels are build-time settings.
+- The trade rate can change once per calendar day in Asia/Dhaka. The current rate stays in effect until changed.
+- In the app, the message icon opens a support request form. The Support menu shows each request’s status and any reply from the console.
 - The accounting console records deposits, other income, expenses, and signed balance adjustments. Corrections use offsetting entries, and admin changes appear in the audit history. Net P/L equals realized trade results plus other income minus expenses. Deposits, withdrawals, and balance adjustments affect available funds.
 
 This is a demonstration with simulated wallets. Deposits and withdrawals are simulated. Each currency has its own balance. Live bKash payments, reconciliation, and production deployment are outside this demo.

@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { timingSafeEqual, randomBytes } from 'node:crypto';
+import { timingSafeEqual, randomBytes, createHash } from 'node:crypto';
 import {
   actions,
   currencies,
@@ -17,6 +17,8 @@ import {
   createLimiter,
   HttpError,
 } from './auth.mjs';
+
+import { createManagement, createSupport, permissions } from './management.mjs';
 
 const db = new DatabaseSync(process.env.CASH_DB || 'server/cash.sqlite');
 const pin = process.env.CASH_ADMIN_PIN || randomBytes(6).toString('hex');
@@ -89,12 +91,31 @@ const addAudit = db.prepare(
   'INSERT INTO admin_audit(time,action,currency,detail) VALUES(?,?,?,?)',
 );
 const readAudit = db.prepare('SELECT * FROM admin_audit ORDER BY id DESC');
+const management = createManagement(db, take, addAudit);
+const support = createSupport(db);
+const rateDay = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Dhaka',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+const lastRateChange = db.prepare(
+  "SELECT time FROM admin_audit WHERE action='Trade rate changed' ORDER BY id DESC LIMIT 1",
+);
+function rateChangedToday(time = Date.now()) {
+  const last = lastRateChange.get();
+  return !!last && rateDay.format(last.time) === rateDay.format(time);
+}
+const readSettings = () =>
+  validateSettings(
+    JSON.parse(db.prepare('SELECT data FROM settings WHERE id=1').get().data),
+  );
 
 // User 0 holds the wallet that existed before accounts were added.
 const originalWallet = { id: 0, name: 'Original demo wallet' };
 const readUsers = db.prepare(`SELECT users.id, name, email, phone,
   (SELECT COUNT(*) FROM events WHERE user_id=users.id
-    AND kind='withdraw' AND status='pending') AS pending
+    AND kind IN ('deposit','withdraw') AND status='pending') AS pending
   FROM users ORDER BY name COLLATE NOCASE, users.id`);
 
 function targetUser(id) {
@@ -201,6 +222,21 @@ for (const code of currencies) {
     '/media/trader.jpg',
   );
 }
+function traderDetails(trader) {
+  return ['name', 'title', 'market'].map(field => {
+    const value = trader?.[field];
+    requireValue(
+      typeof value === 'string' &&
+        value.trim().length > 0 &&
+        value.length <= 80,
+      'Enter a trader name, title and market of up to 80 characters each',
+    );
+    return value.trim();
+  });
+}
+const saveTrader = db.prepare(
+  'UPDATE desk_profiles SET name=?,title=?,market=?,photo=? WHERE currency=?',
+);
 function photoUrl(value, bundled) {
   requireValue(
     typeof value === 'string' && value.length <= 2048,
@@ -256,6 +292,9 @@ function walletTotals(events, currency, fx) {
   // Converting each ledger separately can leave a rounding remainder.
   if (result.balance < 0 && result.balance >= -currencies.length)
     result.balance = 0;
+  result.available = result.balance - result.reserved;
+  if (result.available < 0 && result.available >= -currencies.length)
+    result.available = 0;
   return result;
 }
 function state(currency, user) {
@@ -281,10 +320,9 @@ function state(currency, user) {
     trader: readDesk.get(currency),
     events,
     fx,
-    settings: JSON.parse(
-      db.prepare('SELECT data FROM settings WHERE id=1').get().data,
-    ),
+    settings: readSettings(),
     rate: db.prepare('SELECT rate FROM config WHERE id=1').get().rate,
+    rateChangedToday: rateChangedToday(),
   };
 }
 
@@ -292,7 +330,7 @@ function walletResponse(wallet, admin) {
   if (admin) {
     const { pending } = db
       .prepare(
-        "SELECT COUNT(*) AS pending FROM events WHERE user_id=0 AND kind='withdraw' AND status='pending'",
+        "SELECT COUNT(*) AS pending FROM events WHERE user_id=0 AND kind IN ('deposit','withdraw') AND status='pending'",
       )
       .get();
     return {
@@ -303,6 +341,7 @@ function walletResponse(wallet, admin) {
   }
   return {
     ...wallet,
+    support: support.own(wallet.userId),
     events: wallet.events.map(({ note, ...entry }) => entry),
   };
 }
@@ -310,9 +349,40 @@ function walletResponse(wallet, admin) {
 const readAllEvents = db.prepare(
   'SELECT user_id, currency, kind, amount, status FROM events',
 );
-const readPending = db.prepare(`SELECT id, user_id, currency, amount, time
-  FROM events WHERE kind='withdraw' AND status='pending' ORDER BY id`);
-function overview() {
+const readPending = db.prepare(`
+  SELECT e.id,e.user_id,e.currency,e.amount,e.time,e.kind,
+    COALESCE(u.name,'Original demo wallet') AS name
+  FROM events e LEFT JOIN users u ON u.id=e.user_id
+  WHERE e.kind=? AND e.status='pending' ORDER BY e.id
+`);
+function overview(actor) {
+  const can = permission => !actor || actor.permissions.includes(permission);
+  const pending = can('withdrawals') ? readPending.all('withdraw') : [];
+  const pendingDeposits = can('deposits') ? readPending.all('deposit') : [];
+  const fx = readFx();
+  const result = {
+    identity: actor
+      ? { email: actor.email, permissions: actor.permissions }
+      : null,
+    permissions,
+    users: [],
+    pending,
+    pendingDeposits,
+    audit: can('audit') ? readAudit.all() : [],
+    fx: can('trading') || can('overview') ? fx : undefined,
+    settings: can('settings') || can('trading') ? readSettings() : undefined,
+    trader: can('settings')
+      ? Object.fromEntries(currencies.map(code => [code, readDesk.get(code)]))
+      : undefined,
+    rate:
+      can('trading') || can('overview')
+        ? db.prepare('SELECT rate FROM config WHERE id=1').get().rate
+        : undefined,
+    rateChangedToday: can('trading') && rateChangedToday(),
+    managers: actor ? undefined : management.list(),
+    support: can('support') ? support.list() : [],
+  };
+  if (!can('overview') && !can('users')) return result;
   const users = [
     {
       ...originalWallet,
@@ -328,36 +398,129 @@ function overview() {
       )
       .all(),
   ];
-  const fx = readFx();
   const groups = new Map();
   for (const event of readAllEvents.all()) {
     if (!groups.has(event.user_id)) groups.set(event.user_id, []);
     groups.get(event.user_id).push(event);
   }
-  return {
-    users: users.map(user => ({
-      ...user,
+  const wallets = users.map(user => ({
+    ...user,
+    wallets: Object.fromEntries(
+      currencies.map(code => [
+        code,
+        walletTotals(groups.get(user.id) ?? [], code, fx),
+      ]),
+    ),
+  }));
+  if (can('users')) result.users = wallets;
+  if (can('overview')) {
+    result.summary = {
+      accounts: users.filter(u => u.id && !u.deleted).length,
+      blocked: users.filter(u => u.blocked && !u.deleted).length,
       wallets: Object.fromEntries(
         currencies.map(code => [
           code,
-          walletTotals(groups.get(user.id) ?? [], code, fx),
+          Object.fromEntries(
+            Object.keys(totals([])).map(key => [
+              key,
+              wallets.reduce((sum, user) => sum + user.wallets[code][key], 0),
+            ]),
+          ),
         ]),
       ),
-    })),
-    pending: readPending.all(),
-    audit: readAudit.all(),
-    fx,
-    settings: JSON.parse(
-      db.prepare('SELECT data FROM settings WHERE id=1').get().data,
-    ),
-    rate: db.prepare('SELECT rate FROM config WHERE id=1').get().rate,
-  };
+    };
+  }
+  return result;
 }
 
-const consoleFile = (name, type) => ({
-  type,
-  body: readFileSync(new URL(`./console/${name}`, import.meta.url)),
-});
+// Admin auto trade: trades every active wallet's available balance once at the
+// current demo rate. The result is recorded as a normal demo trade, in BDT.
+function autoTrade(requestId, actor) {
+  requireValue(
+    typeof requestId === 'string' && /^[a-z0-9-]{10,80}$/.test(requestId),
+    'Invalid request identifier',
+  );
+  const token = `autotrade:${requestId}`;
+  const standalone = !db.isTransaction;
+  if (standalone) db.exec('BEGIN IMMEDIATE');
+  try {
+    const receipt = db
+      .prepare('SELECT payload FROM receipts WHERE token=?')
+      .get(token);
+    if (receipt) {
+      if (standalone) db.exec('COMMIT');
+      return JSON.parse(receipt.payload);
+    }
+    const rate = db.prepare('SELECT rate FROM config WHERE id=1').get().rate;
+    const settings = readSettings();
+    requireValue(settings.features.trade, 'Trading is turned off');
+    requireValue(rate !== 0, 'Set a trade rate other than 0% first');
+    const wallets = [
+      originalWallet,
+      ...db
+        .prepare('SELECT id, name FROM users WHERE deleted=0 AND blocked=0')
+        .all(),
+    ];
+    const time = Date.now();
+    let users = 0;
+    let total = 0;
+    for (const wallet of wallets) {
+      const { available } = state('BDT', wallet);
+      if (available <= 0) continue;
+      const result = settleTrade(available, rate);
+      if (result === 0) continue;
+      insertEvent.run(
+        'trade',
+        result,
+        available,
+        rate,
+        'completed',
+        time,
+        'BDT',
+        'Auto trade by admin',
+        null,
+        wallet.id,
+      );
+      users++;
+      total += result;
+    }
+    const summary = { ok: true, users, total, rate };
+    addAudit.run(
+      time,
+      'Auto trade run',
+      'BDT',
+      `${users} wallets at ${rate / 100}%, total ${total / 100} BDT${
+        actor ? ` · by ${actor}` : ''
+      }`,
+    );
+    db.prepare('INSERT INTO receipts VALUES(?,?)').run(
+      token,
+      JSON.stringify(summary),
+    );
+    if (standalone) db.exec('COMMIT');
+    return summary;
+  } catch (error) {
+    if (standalone && db.isTransaction) db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+// Console files are read again on every request, so design changes show up
+// on reload without restarting the server. If a read fails (for example while
+// an editor is saving), the last good copy is served.
+const consoleFile = (name, type) => {
+  const path = new URL(`./console/${name}`, import.meta.url);
+  let last = readFileSync(path);
+  return {
+    type,
+    get body() {
+      try {
+        last = readFileSync(path);
+      } catch {}
+      return last;
+    },
+  };
+};
 const consoleFiles = {
   '/media/profile.jpg': {
     type: 'image/jpeg',
@@ -378,7 +541,7 @@ function sendConsole(res, file) {
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Content-Security-Policy':
-      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
   });
   res.end(file.body);
 }
@@ -411,23 +574,33 @@ const server = http.createServer(async (req, res) => {
       return res.end(Buffer.from(image.data));
     }
     const admin = route.startsWith('/admin/');
+    const managerLogin =
+      route === '/admin/manager/login' && req.method === 'POST';
+    let actor;
     const address = clientAddress(req);
-    const sessionUser = admin ? undefined : auth.user(req);
+    let sessionUser = admin ? undefined : auth.user(req);
     if (sessionUser) take('user:' + sessionUser.id, 120, 60000);
     else if (!admin) take('ip:' + address, 300, 60000);
-    if (admin) {
-      const refund = req.headers['x-admin-pin']
-        ? take('admin:' + address, 5, 15 * 60000)
-        : () => {};
-      const actual = Buffer.from(String(req.headers['x-admin-pin'] || ''));
-      const expected = Buffer.from(pin);
+    if (admin && !managerLogin) {
       if (
-        actual.length !== expected.length ||
-        !timingSafeEqual(actual, expected)
+        !req.headers['x-admin-pin'] &&
+        req.headers.authorization?.startsWith('Bearer manager_')
       ) {
-        return respond(res, 403, { error: 'Incorrect admin key' });
+        actor = management.session(req);
+        if (!actor) throw new HttpError(401, 'Manager session expired');
+      } else {
+        const refund = req.headers['x-admin-pin']
+          ? take('admin:' + address, 5, 15 * 60000)
+          : () => {};
+        const actual = Buffer.from(String(req.headers['x-admin-pin'] || ''));
+        const expected = Buffer.from(pin);
+        if (
+          actual.length !== expected.length ||
+          !timingSafeEqual(actual, expected)
+        )
+          throw new HttpError(403, 'Incorrect admin key');
+        refund();
       }
-      refund();
     }
 
     // Photo uploads arrive as base64, so they get a larger limit.
@@ -460,20 +633,71 @@ const server = http.createServer(async (req, res) => {
       );
       return respond(res, 200, await auth.enter(route, data, address));
     }
+    if (!admin && sessionUser) sessionUser = auth.user(req);
     if (!admin && !sessionUser) throw new HttpError(401, 'Please sign in');
+    if (managerLogin)
+      return respond(res, 200, await management.login(data, address));
+    if (actor) {
+      actor = management.session(req);
+      if (!actor) throw new HttpError(401, 'Manager session expired');
+      if (route === '/admin/manager/logout' && req.method === 'POST') {
+        management.logout(actor);
+        return respond(res, 200, { ok: true });
+      }
+      if (route !== '/admin/overview') {
+        const kind =
+          route === '/admin/review' && Number.isSafeInteger(data.id)
+            ? db.prepare('SELECT kind FROM events WHERE id=?').get(data.id)
+                ?.kind
+            : undefined;
+        management.authorize(actor, route, kind);
+      }
+    }
+    if (route === '/admin/overview' && req.method === 'GET')
+      return respond(res, 200, overview(actor));
+    if (route === '/admin/managers' && req.method === 'POST') {
+      await management.save(data);
+      return respond(res, 200, { ok: true });
+    }
+    if (route === '/admin/support' && req.method === 'POST') {
+      const time = Date.now();
+      db.exec('BEGIN IMMEDIATE');
+      support.update(data);
+      addAudit.run(
+        time,
+        'Support request updated',
+        'BDT',
+        `Request #${data.id}: ${data.status}${
+          actor ? ` · by ${actor.email}` : ''
+        }`,
+      );
+      db.exec('COMMIT');
+      return respond(res, 200, { ok: true });
+    }
     const user = admin
       ? targetUser(Number(data.userId ?? url.searchParams.get('userId') ?? 0))
       : sessionUser;
     const currency = data.currency ?? url.searchParams.get('currency') ?? 'BDT';
     requireValue(currencies.includes(currency), 'Choose a supported currency');
-    if (route === '/admin/overview' && req.method === 'GET')
-      return respond(res, 200, overview());
+    if (route === '/support' && req.method === 'POST') {
+      support.add(user, data);
+      return respond(res, 200, walletResponse(state(currency, user), false));
+    }
+    const response = (wallet, extra = {}) => ({
+      ...(actor ? { ok: true } : walletResponse(wallet, admin)),
+      ...extra,
+    });
     if (req.method === 'GET') {
       requireValue(
         route === '/wallet' || route === '/admin/audit',
         'Unknown request',
       );
-      return respond(res, 200, walletResponse(state(currency, user), admin));
+      const wallet = walletResponse(state(currency, user), admin);
+      if (actor) {
+        // Account details do not grant access to the global audit log.
+        delete wallet.audit;
+      }
+      return respond(res, 200, wallet);
     }
     requireValue(req.method === 'POST', 'Unknown request');
     if (route === '/admin/unlock')
@@ -500,17 +724,61 @@ const server = http.createServer(async (req, res) => {
       return respond(res, 200, walletResponse(state(currency, user), false));
     }
     if (route === '/admin/trader/upload') {
+      const fields =
+        data.trader === undefined
+          ? traderDetails(readDesk.get(currency))
+          : traderDetails(data.trader);
       storeImage(deskOwner(currency), data.image, url =>
-        db
-          .prepare('UPDATE desk_profiles SET photo=? WHERE currency=?')
-          .run(url, currency),
+        saveTrader.run(...fields, url, currency),
       );
-      addAudit.run(Date.now(), 'Trader photo uploaded', currency, '');
-      return respond(res, 200, walletResponse(state(currency, user), true));
+      addAudit.run(
+        Date.now(),
+        'Trader photo uploaded',
+        currency,
+        actor?.email ?? '',
+      );
+      return respond(
+        res,
+        200,
+        response(state(currency, user), { trader: readDesk.get(currency) }),
+      );
+    }
+    if (route === '/admin/autotrade') {
+      // Also returns the selected wallet, so the app can show the new state.
+      const summary = autoTrade(data.requestId, actor?.email);
+      return respond(
+        res,
+        200,
+        response(state(currency, user), { autoTrade: summary }),
+      );
     }
     if (route === '/admin/user') {
-      await auth.manage(user, data, label =>
-        addAudit.run(Date.now(), label, currency, `User #${user.id}`),
+      const authorizeChange = () => {
+        if (!actor) return;
+        const current = management.session(req);
+        if (!current) throw new HttpError(401, 'Manager session expired');
+        management.authorize(current, route);
+        if (
+          auth.account(user.id)?.admin ||
+          ['grant-admin', 'revoke-admin'].includes(data.action)
+        )
+          throw new HttpError(
+            403,
+            'Only the administrator can manage admin accounts',
+          );
+      };
+      authorizeChange();
+      await auth.manage(
+        user,
+        data,
+        label =>
+          addAudit.run(
+            Date.now(),
+            label,
+            currency,
+            `User #${user.id}${actor ? ` · by ${actor.email}` : ''}`,
+          ),
+        authorizeChange,
       );
       return respond(res, 200, { ok: true });
     }
@@ -529,10 +797,16 @@ const server = http.createServer(async (req, res) => {
       data.previousSettings,
       data.fx,
       ...(route === '/admin/trader' ? [data.trader] : []),
+      ...(route === '/admin/rate' && data.apply ? ['apply'] : []),
     ]);
     db.exec('BEGIN IMMEDIATE');
     // Request identifiers are scoped to each user.
     const token = user.id === 0 ? requestId : `${user.id}:${requestId}`;
+    const autoTradeId = () =>
+      'rate-' +
+      createHash('sha256')
+        .update(token ?? randomBytes(16))
+        .digest('hex');
     if (requestId !== undefined) {
       requireValue(
         typeof requestId === 'string' && /^[a-z0-9-]{10,80}$/.test(requestId),
@@ -551,7 +825,14 @@ const server = http.createServer(async (req, res) => {
           'Request identifier already used',
         );
         db.exec('COMMIT');
-        return respond(res, 200, walletResponse(state(currency, user), admin));
+        const run =
+          route === '/admin/rate' &&
+          data.apply &&
+          db
+            .prepare('SELECT payload FROM receipts WHERE token=?')
+            .get(`autotrade:${autoTradeId()}`);
+        const extra = run ? { autoTrade: JSON.parse(run.payload) } : {};
+        return respond(res, 200, response(state(currency, user), extra));
       }
     }
     const s = state(currency, user);
@@ -571,15 +852,22 @@ const server = http.createServer(async (req, res) => {
         options.reverses ?? null,
         user.id,
       );
-    const audit = (action, detail) =>
+    const audit = (action, detail) => {
+      const global = [
+        '/admin/rate',
+        '/admin/settings',
+        '/admin/fx',
+        '/admin/trader',
+      ].includes(route);
       addAudit.run(
         time,
         action,
         currency,
-        ['/admin/rate', '/admin/settings', '/admin/fx'].includes(route)
-          ? detail
-          : `User #${user.id}: ${detail}`,
+        (global ? detail : `User #${user.id}: ${detail}`) +
+          (actor ? ` · by ${actor.email}` : ''),
       );
+    };
+    let autoTradeResult;
     if (actions.includes(route.slice(1))) {
       requireValue(
         s.settings.features[route.slice(1)],
@@ -591,10 +879,10 @@ const server = http.createServer(async (req, res) => {
         s.settings.presets[currency].includes(amount),
         'Choose a deposit preset',
       );
-      record('deposit', amount);
+      record('deposit', amount, 'pending');
     } else if (route === '/trade' || route === '/withdraw') {
       requireValue(
-        Number.isSafeInteger(amount) && amount > 0 && amount <= s.balance,
+        Number.isSafeInteger(amount) && amount > 0 && amount <= s.available,
         'Enter an amount within your balance',
       );
       if (route === '/trade') {
@@ -612,8 +900,16 @@ const server = http.createServer(async (req, res) => {
         Number.isInteger(data.rate) && Math.abs(data.rate) <= 10000,
         'Use a rate between −100% and 100%',
       );
+      requireValue(data.rate !== s.rate, 'Enter a different trade rate');
+      if (rateChangedToday(time))
+        throw new HttpError(
+          409,
+          'The trade rate can only change once per day (Dhaka time)',
+        );
       db.prepare('UPDATE config SET rate=? WHERE id=1').run(data.rate);
       audit('Trade rate changed', `${s.rate / 100}% to ${data.rate / 100}%`);
+      if (data.apply === true && data.rate !== 0)
+        autoTradeResult = autoTrade(autoTradeId(), actor?.email);
     } else if (route === '/admin/fx') {
       const before = readFx();
       for (const code of Object.keys(defaultFx)) {
@@ -641,31 +937,20 @@ const server = http.createServer(async (req, res) => {
       );
     } else if (route === '/admin/trader') {
       const trader = data.trader;
-      for (const field of ['name', 'title', 'market']) {
-        requireValue(
-          typeof trader?.[field] === 'string' &&
-            trader[field].trim().length > 0 &&
-            trader[field].length <= 80,
-          'Enter a trader name, title and market of up to 80 characters each',
-        );
-      }
-      db.prepare(
-        'UPDATE desk_profiles SET name=?, title=?, market=?, photo=? WHERE currency=?',
-      ).run(
-        trader.name.trim(),
-        trader.title.trim(),
-        trader.market.trim(),
+      saveTrader.run(
+        ...traderDetails(trader),
         photoUrl(trader.photo, '/media/trader.jpg'),
         currency,
       );
       dropUnused.run(deskOwner(currency), readDesk.get(currency).photo);
       audit('Trader profile updated', trader.name.trim());
     } else if (route === '/admin/settings') {
-      const settings = validateSettings(data.settings);
+      const settings = validateSettings(data.settings, s.settings);
       if (data.previousSettings !== undefined) {
         requireValue(
-          JSON.stringify(validateSettings(data.previousSettings)) ===
-            JSON.stringify(s.settings),
+          JSON.stringify(
+            validateSettings(data.previousSettings, s.settings),
+          ) === JSON.stringify(s.settings),
           'Settings changed on another device. Discard your changes and try again.',
         );
       }
@@ -693,13 +978,28 @@ const server = http.createServer(async (req, res) => {
         'Invalid decision',
       );
       requireValue(Number.isSafeInteger(data.id), 'Invalid transaction');
-      const changed = db
-        .prepare(
-          "UPDATE events SET status=? WHERE id=? AND user_id=? AND kind='withdraw' AND status='pending'",
-        )
-        .run(data.status, data.id, user.id).changes;
-      requireValue(changed === 1, 'Request already reviewed or unavailable');
-      audit('Withdrawal ' + data.status, `Transaction #${data.id}`);
+      const entry = s.events.find(event => event.id === data.id);
+      requireValue(
+        entry &&
+          ['deposit', 'withdraw'].includes(entry.kind) &&
+          entry.status === 'pending',
+        'Request already reviewed or unavailable',
+      );
+      if (entry.kind === 'withdraw' && data.status === 'approved') {
+        const original = entry.original;
+        requireValue(
+          state(original.currency, user).balance >= original.amount,
+          'The wallet no longer has enough funds for this withdrawal',
+        );
+      }
+      db.prepare('UPDATE events SET status=? WHERE id=?').run(
+        data.status,
+        data.id,
+      );
+      audit(
+        (entry.kind === 'deposit' ? 'Deposit ' : 'Withdrawal ') + data.status,
+        `Transaction #${data.id}`,
+      );
     } else if (route === '/admin/entry' || route === '/admin/reverse') {
       requireValue(
         note.length > 0 && note.length <= 200,
@@ -745,13 +1045,20 @@ const server = http.createServer(async (req, res) => {
 
     const next = state(currency, user);
     requireValue(
-      next.balance >= 0,
-      'This change would make the wallet balance negative',
+      next.balance >= 0 &&
+        (!['/admin/entry', '/admin/reverse'].includes(route) ||
+          next.available >= 0 ||
+          next.available >= s.available),
+      'This change would leave insufficient wallet funds',
     );
     if (requestId !== undefined)
       db.prepare('INSERT INTO receipts VALUES(?,?)').run(token, payload);
     db.exec('COMMIT');
-    respond(res, 200, walletResponse(next, admin));
+    respond(
+      res,
+      200,
+      response(next, autoTradeResult ? { autoTrade: autoTradeResult } : {}),
+    );
   } catch (e) {
     if (db.isTransaction) db.exec('ROLLBACK');
     respond(res, e.status ?? 400, { error: e.message });

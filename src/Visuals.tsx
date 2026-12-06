@@ -1,5 +1,5 @@
-import React from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useRef } from 'react';
+import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
 import Svg, {
   Circle,
   Defs,
@@ -25,6 +25,7 @@ const paths = {
   spark:
     'm9 2 2 6 6 2-6 2-2 6-2-6-6-2 6-2z M18 14l1 3 3 1-3 1-1 3-1-3-3-1 3-1z',
   menu: 'M3 3h7v9H3z M14 3h7v5h-7z M3 16h7v5H3z M14 12h7v9h-7z',
+  message: 'M3 4h18v13H9l-6 4V4z M7 9h10m-10 4h7',
   bell: 'M5 16c2-2 2-4 2-7a5 5 0 0 1 10 0c0 3 0 5 2 7l1 2H4z M10 21q2 2 4 0',
   home: 'M3 10 12 3l9 7v10h-6v-6H9v6H3z',
   trade:
@@ -233,56 +234,134 @@ export function CandleChart({
   const y = (price: number) =>
     8 + (164 * (high - price)) / Math.max(high - low, 0.01);
   const slot = 300 / candles.length;
+  const last = candles[candles.length - 1];
+  const rising = last.close >= last.open;
   return (
-    <Svg
-      width="100%"
-      height={200}
-      viewBox="0 0 300 180"
-      preserveAspectRatio="none"
-    >
-      {[8, 49, 90, 131, 172].map(line => (
-        <Path key={line} d={`M0 ${line}h300`} stroke="#eef1f0" />
-      ))}
-      {selected !== null && (
-        <Rect
-          x={selected * slot}
-          y={0}
-          width={slot}
-          height={180}
-          fill="#e2f1e9"
+    <View>
+      <Svg
+        width="100%"
+        height={200}
+        viewBox="0 0 300 180"
+        preserveAspectRatio="none"
+      >
+        {[8, 49, 90, 131, 172].map(line => (
+          <Path key={line} d={`M0 ${line}h300`} stroke="#eef1f0" />
+        ))}
+        {selected !== null && (
+          <Rect
+            x={selected * slot}
+            y={0}
+            width={slot}
+            height={180}
+            fill="#e2f1e9"
+          />
+        )}
+        {candles.map((c, i) => {
+          const color = c.close >= c.open ? '#15916a' : '#cf4b45';
+          const x = (i + 0.5) * slot;
+          return (
+            <G key={c.time}>
+              <Path
+                d={`M${x} ${y(c.high)}V${y(c.low)}`}
+                stroke={color}
+                strokeWidth={1}
+              />
+              <Rect
+                x={x - slot * 0.32}
+                y={y(Math.max(c.open, c.close))}
+                width={slot * 0.64}
+                height={Math.max(1.2, Math.abs(y(c.open) - y(c.close)))}
+                rx={0.8}
+                fill={color}
+              />
+            </G>
+          );
+        })}
+        <Path
+          d={`M0 ${y(candles[candles.length - 1].close)}h300`}
+          stroke="#10201b"
+          strokeOpacity={0.45}
+          strokeDasharray="3 3"
+          strokeWidth={0.8}
         />
-      )}
-      {candles.map((c, i) => {
-        const color = c.close >= c.open ? '#15916a' : '#cf4b45';
-        const x = (i + 0.5) * slot;
-        return (
-          <G key={c.time}>
-            <Path
-              d={`M${x} ${y(c.high)}V${y(c.low)}`}
-              stroke={color}
-              strokeWidth={1}
-            />
-            <Rect
-              x={x - slot * 0.32}
-              y={y(Math.max(c.open, c.close))}
-              width={slot * 0.64}
-              height={Math.max(1.2, Math.abs(y(c.open) - y(c.close)))}
-              rx={0.8}
-              fill={color}
-            />
-          </G>
-        );
-      })}
-      <Path
-        d={`M0 ${y(candles[candles.length - 1].close)}h300`}
-        stroke="#10201b"
-        strokeOpacity={0.45}
-        strokeDasharray="3 3"
-        strokeWidth={0.8}
+      </Svg>
+      <LivePulse
+        left={`${((candles.length - 0.5) / candles.length) * 100}%`}
+        top={(y(last.close) * 200) / 180}
+        color={rising ? '#15916a' : '#cf4b45'}
       />
-    </Svg>
+    </View>
   );
 }
+
+// A dot on the latest price with a ring that keeps expanding and fading.
+function LivePulse({
+  left,
+  top,
+  color,
+}: {
+  left: `${number}%`;
+  top: number;
+  color: string;
+}) {
+  const pulse = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.timing(pulse, {
+        toValue: 1,
+        duration: 1400,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [pulse]);
+  return (
+    <View pointerEvents="none" style={[pulseStyles.anchor, { left, top }]}>
+      <Animated.View
+        style={[
+          pulseStyles.ring,
+          {
+            backgroundColor: color,
+            opacity: pulse.interpolate({
+              inputRange: [0, 1],
+              outputRange: [0.45, 0],
+            }),
+            transform: [
+              {
+                scale: pulse.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [0.6, 2.6],
+                }),
+              },
+            ],
+          },
+        ]}
+      />
+      <View style={[pulseStyles.dot, { backgroundColor: color }]} />
+    </View>
+  );
+}
+
+const pulseStyles = StyleSheet.create({
+  anchor: {
+    position: 'absolute',
+    width: 0,
+    height: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  ring: { position: 'absolute', width: 14, height: 14, borderRadius: 7 },
+  dot: {
+    position: 'absolute',
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    borderWidth: 1.5,
+    borderColor: '#fff',
+  },
+});
 
 const styles = StyleSheet.create({
   labels: { flexDirection: 'row', justifyContent: 'space-between' },
