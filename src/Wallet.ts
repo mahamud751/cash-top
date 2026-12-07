@@ -46,6 +46,30 @@ export type SupportRequest = {
   time: number;
   updated: number;
 };
+export type ChatMessage = {
+  id: number;
+  sender: 'user' | 'support';
+  text: string;
+  time: number;
+  /** Served path of an attached photo or PDF, or ''. */
+  file?: string;
+  fileName?: string;
+  fileType?: '' | 'image' | 'pdf';
+};
+export type PaymentMethod = { name: string; logo: string };
+/** The "How to deposit" page; the admin edits all of it in the console. */
+export type DepositPage = {
+  title: string;
+  steps: string;
+  whatsapp: string;
+  methods: PaymentMethod[];
+  binanceTitle: string;
+  binanceText: string;
+  binanceLogo: string;
+  /** Withdraw page only: the commission in basis points (500 is 5%). */
+  commission?: number;
+};
+export type Notice = { id: number; title: string; body: string; time: number };
 export type Wallet = {
   photo?: string;
   trader?: Trader;
@@ -55,6 +79,8 @@ export type Wallet = {
   balance: number;
   available?: number;
   support?: SupportRequest[];
+  chatUnread?: number;
+  notices?: Notice[];
   rateChangedToday?: boolean;
   deposit: number;
   profit: number;
@@ -67,7 +93,11 @@ export type Wallet = {
   reserved?: number;
   currency?: Currency;
   settings?: Settings;
+  depositPage?: DepositPage;
+  withdrawPage?: DepositPage;
   userId?: number;
+  /** The 4-digit code this user shares with friends. */
+  referCode?: string;
   name?: string;
   email?: string;
   phone?: string;
@@ -92,7 +122,7 @@ export type Wallet = {
 export type Session = { token: string; email: string };
 export const defaultSettings: Settings = {
   name: 'Cash',
-  currency: 'BDT',
+  currency: 'USDT',
   features: { deposit: true, withdraw: true, trade: true },
   presets: {
     BDT: [50000, 100000, 200000, 300000],

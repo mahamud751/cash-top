@@ -1,6 +1,8 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -15,14 +17,11 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { CardGradient, ProviderIcon, Icon, type IconName } from './Visuals';
 import type { Session } from './Wallet';
+import { languageNames, languages, t, useLanguage, type Key } from './i18n';
 
 const teal = '#105967',
   navy = '#132e48',
   gold = '#dda949';
-const login = 'লগইন করুন',
-  create = 'নতুন অ্যাকাউন্ট খুলুন';
-const identifierLabel = 'ইউজার আইডি বা মোবাইল নম্বর';
-const passwordLabel = 'পাসওয়ার্ড';
 
 function Field({
   label,
@@ -57,7 +56,9 @@ function Field({
         {secret && (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={label + (visible ? ' লুকান' : ' দেখুন')}
+            accessibilityLabel={t(visible ? 'signin.hide' : 'signin.show', {
+              label,
+            })}
             hitSlop={8}
             onPress={() => setVisible(!visible)}
           >
@@ -100,27 +101,77 @@ function Button({
   );
 }
 
-const errors: Record<string, string> = {
-  'Invalid referral code': 'রেফারেল কোডটি সঠিক নয়।',
-  'Incorrect email or password':
-    'ইউজার আইডি, মোবাইল নম্বর বা পাসওয়ার্ড সঠিক নয়।',
-  'Enter a valid mobile number or user ID':
-    'সঠিক মোবাইল নম্বর বা ID-95820 এর মতো একটি আইডি লিখুন।',
-  'Mobile number or user ID is already registered':
-    'এই মোবাইল নম্বর বা ইউজার আইডি দিয়ে ইতিমধ্যে অ্যাকাউন্ট খোলা হয়েছে।',
-  'Enter a valid email': 'সঠিক ইমেইল ঠিকানা লিখুন।',
-  'Email is already registered':
-    'এই ইমেইল দিয়ে ইতিমধ্যে অ্যাকাউন্ট খোলা হয়েছে।',
+// Server messages shown on this page, in the chosen language.
+const errors: Record<string, Key> = {
+  'Invalid referral code': 'signin.errReferral',
+  'Incorrect email or password': 'signin.errLogin',
+  'Enter a valid mobile number or user ID': 'signin.errMobile',
+  'Mobile number or user ID is already registered': 'signin.errMobileTaken',
+  'Enter a valid email': 'signin.errEmail',
+  'Email is already registered': 'signin.errEmailTaken',
 };
+function LanguageSwitch() {
+  const { language, setLanguage } = useLanguage();
+  return (
+    <View
+      style={s.langs}
+      accessibilityRole="radiogroup"
+      accessibilityLabel={t('signin.language')}
+    >
+      <Icon name="globe" size={15} color={teal} />
+      {languages.map(code => (
+        <Pressable
+          key={code}
+          accessibilityRole="radio"
+          accessibilityState={{ selected: code === language }}
+          onPress={() => setLanguage(code)}
+          style={[s.lang, code === language && s.langOn]}
+        >
+          <Text style={[s.langText, code === language && s.langTextOn]}>
+            {languageNames[code]}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+}
+type Referrer = { code: string; name: string; photo: string };
+function ReferrerAvatar({ uri, name }: { uri: string; name: string }) {
+  const [failed, setFailed] = useState(false);
+  if (uri && !failed)
+    return (
+      <Image
+        accessibilityIgnoresInvertColors
+        source={{ uri }}
+        style={s.refPhoto}
+        onError={() => setFailed(true)}
+      />
+    );
+  const initials = name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map(word => Array.from(word)[0] ?? '')
+    .join('');
+  return (
+    <View style={[s.refPhoto, s.refInitials]}>
+      <Text style={s.refInitialsText}>{initials || '?'}</Text>
+    </View>
+  );
+}
 export function SignIn({
   notice,
   request,
+  mediaUrl,
   onSignIn,
 }: {
   notice: string;
   request: <T>(path: string, body: object) => Promise<T>;
+  /** Turns a served photo path such as /media/… into a full URL. */
+  mediaUrl: (path: string) => string;
   onSignIn: (session: Session, remember: boolean) => void;
 }) {
+  useLanguage();
   const [signup, setSignup] = useState(false);
   const [name, setName] = useState(''),
     [id, setId] = useState(''),
@@ -128,7 +179,38 @@ export function SignIn({
   const [password, setPassword] = useState(''),
     [confirm, setConfirm] = useState('');
   const [code, setCode] = useState(''),
-    [verified, setVerified] = useState('');
+    [referrer, setReferrer] = useState<Referrer | null>(null),
+    [referralState, setReferralState] = useState<
+      'idle' | 'checking' | 'found' | 'invalid'
+    >('idle');
+  // Looks up the referral code shortly after the user stops typing.
+  useEffect(() => {
+    const value = code.trim();
+    setReferrer(null);
+    // Wait for all four digits before looking the code up.
+    if (!signup || value.length < 4) {
+      setReferralState('idle');
+      return;
+    }
+    setReferralState('checking');
+    let current = true;
+    const timer = setTimeout(async () => {
+      try {
+        const found = await request<Referrer>('/auth/referral', {
+          code: value,
+        });
+        if (!current) return;
+        setReferrer(found);
+        setReferralState('found');
+      } catch {
+        if (current) setReferralState('invalid');
+      }
+    }, 500);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [code, signup, request]);
   const [remember, setRemember] = useState(true),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(notice);
@@ -143,7 +225,6 @@ export function SignIn({
     setEmail('');
     setName('');
     setCode('');
-    setVerified('');
     scroll.current?.scrollTo({ y: 0, animated: false });
   }
   async function run(task: () => Promise<void>) {
@@ -155,37 +236,29 @@ export function SignIn({
       await task();
     } catch (e) {
       const message = e instanceof Error ? e.message : '';
-      setError(errors[message] || message || 'আবার চেষ্টা করুন।');
+      setError(
+        errors[message] ? t(errors[message]) : message || t('signin.errRetry'),
+      );
     } finally {
       pending.current = false;
       setBusy(false);
     }
   }
-  function demo() {
-    return run(async () => {
-      const d = await request<{ identifier: string; password: string }>(
-        '/auth/demo',
-        { registration: signup },
-      );
-      setId(d.identifier);
-      setPassword(d.password);
-      if (signup) {
-        setName('ডেমো ব্যবহারকারী');
-        setConfirm(d.password);
-        setEmail('');
-        setCode('TVP-2026');
-        setVerified('');
-      }
-    });
-  }
   function submit() {
     return run(async () => {
       if (!id.trim() || !password || (signup && !name.trim()))
-        throw Error('প্রয়োজনীয় তথ্য পূরণ করুন।');
-      if (signup && password.length < 6)
-        throw Error('কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন।');
-      if (signup && password !== confirm)
-        throw Error('পাসওয়ার্ড দুটি মিলছে না।');
+        throw Error(t('signin.errRequired'));
+      // Accounts are opened and signed in to with a mobile number only.
+      if (!/^\+?\d{10,15}$/.test(id.replace(/[\s-]/g, '')))
+        throw Error(t('signin.errMobile'));
+      if (
+        signup &&
+        code.trim() &&
+        (code.trim().length < 4 || referralState === 'invalid')
+      )
+        throw Error(t('signin.errReferral'));
+      if (signup && password.length < 6) throw Error(t('signin.errShort'));
+      if (signup && password !== confirm) throw Error(t('signin.errMismatch'));
       const session = signup
         ? await request<Session>('/auth/register', {
             name,
@@ -201,17 +274,6 @@ export function SignIn({
       onSignIn(session, signup || remember);
     });
   }
-  const demoButton = (
-    <Pressable
-      accessibilityRole="button"
-      disabled={busy}
-      style={s.pill}
-      onPress={demo}
-    >
-      <Icon name="spark" size={15} color={gold} />
-      <Text style={s.pillText}>ডেমো পূরণ</Text>
-    </Pressable>
-  );
   return (
     <SafeAreaView style={s.screen}>
       <StatusBar barStyle="dark-content" />
@@ -224,15 +286,7 @@ export function SignIn({
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={s.page}
         >
-          <View style={s.row}>
-            <View style={s.pill}>
-              <View style={s.shield}>
-                <Icon name="admin" size={15} color="#f4ce79" />
-              </View>
-              <Text style={s.pillText}>
-                {signup ? 'ট্রেডভল্ট প্রো' : 'লগইন পেজ'}
-              </Text>
-            </View>
+          <View style={[s.row, s.topRow]}>
             {signup ? (
               <Pressable
                 accessibilityRole="button"
@@ -240,11 +294,17 @@ export function SignIn({
                 style={s.pill}
                 onPress={switchPage}
               >
-                <Text style={s.pillText}>← লগইন পেজে ফিরুন</Text>
+                <Text style={s.pillText}>{t('signin.back')}</Text>
               </Pressable>
             ) : (
-              demoButton
+              <View style={s.pill}>
+                <View style={s.shield}>
+                  <Icon name="admin" size={15} color="#f4ce79" />
+                </View>
+                <Text style={s.pillText}>{t('signin.page')}</Text>
+              </View>
             )}
+            <LanguageSwitch />
           </View>
           {!signup && (
             <View style={s.hero}>
@@ -252,8 +312,7 @@ export function SignIn({
               <View style={s.medallion}>
                 <Icon name="trend" size={30} color="#f1bc56" />
               </View>
-              <Text style={s.heroTitle}>ট্রেডভল্ট প্রো</Text>
-              <Text style={s.heroSub}>আপনার অ্যাকাউন্টে প্রবেশ করুন</Text>
+              <Text style={s.heroSub}>{t('signin.welcome')}</Text>
             </View>
           )}
           <View style={[s.card, signup ? s.signupCard : s.loginCard]}>
@@ -261,18 +320,15 @@ export function SignIn({
               <>
                 <View style={s.heading}>
                   <View style={s.flex}>
-                    <Text style={s.title}>{create}</Text>
-                    <Text style={s.sub}>
-                      সঠিক তথ্য দিয়ে আপনার ট্রেডিং অ্যাকাউন্ট তৈরি করুন
-                    </Text>
+                    <Text style={s.title}>{t('signin.create')}</Text>
+                    <Text style={s.sub}>{t('signin.createSub')}</Text>
                   </View>
-                  {demoButton}
                 </View>
                 <Field
-                  label="পূর্ণ নাম"
+                  label={t('signin.name')}
                   required
                   icon="user"
-                  placeholder="আপনার পূর্ণ নাম লিখুন"
+                  placeholder={t('signin.namePlaceholder')}
                   autoCapitalize="words"
                   autoComplete="name"
                   maxLength={80}
@@ -282,14 +338,10 @@ export function SignIn({
               </>
             )}
             <Field
-              label={signup ? 'মোবাইল নম্বর বা ইউজার আইডি' : identifierLabel}
+              label={t('signin.mobile')}
               required={signup}
-              icon={signup ? 'phone' : 'addUser'}
-              placeholder={
-                signup
-                  ? '01XXXXXXXXX অথবা ID-95820'
-                  : 'ID-84920 অথবা মোবাইল নম্বর'
-              }
+              icon="phone"
+              keyboardType="phone-pad"
               autoComplete="username"
               maxLength={254}
               value={id}
@@ -297,9 +349,9 @@ export function SignIn({
             />
             {signup && (
               <Field
-                label="ইমেইল (ঐচ্ছিক)"
+                label={t('signin.email')}
                 icon="mail"
-                placeholder="name@example.com (ঐচ্ছিক)"
+                placeholder={t('signin.emailPlaceholder')}
                 keyboardType="email-address"
                 autoComplete="email"
                 maxLength={254}
@@ -309,12 +361,14 @@ export function SignIn({
             )}
             <Field
               key={signup ? 'new' : 'current'}
-              label={passwordLabel}
+              label={t('signin.password')}
               required={signup}
               secret
               icon="lock"
               placeholder={
-                signup ? 'কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড' : 'আপনার পাসওয়ার্ড দিন'
+                signup
+                  ? t('signin.newPassword')
+                  : t('signin.passwordPlaceholder')
               }
               autoComplete={signup ? 'new-password' : 'current-password'}
               value={password}
@@ -324,11 +378,11 @@ export function SignIn({
             {signup ? (
               <>
                 <Field
-                  label="পাসওয়ার্ড নিশ্চিত করুন"
+                  label={t('signin.confirm')}
                   required
                   secret
                   icon="key"
-                  placeholder="পাসওয়ার্ডটি পুনরায় লিখুন"
+                  placeholder={t('signin.confirmPlaceholder')}
                   autoComplete="new-password"
                   value={confirm}
                   maxLength={128}
@@ -338,51 +392,62 @@ export function SignIn({
                   <View style={s.row}>
                     <View style={s.inline}>
                       <Icon name="addUser" size={16} color={teal} />
-                      <Text style={s.label}>রেফারেল কোড</Text>
+                      <Text style={s.label}>{t('signin.referral')}</Text>
                     </View>
-                    <Text style={s.bonus}>বোনাস সুবিধা</Text>
+                    <Text style={s.bonus}>{t('signin.bonus')}</Text>
                   </View>
-                  <View style={s.inline}>
-                    <View style={[s.inputBox, s.flex, s.codeBox]}>
-                      <Icon name="gift" size={16} color={teal} />
-                      <TextInput
-                        accessibilityLabel="রেফারেল কোড"
-                        placeholder="যেমন: TVP-2026"
-                        placeholderTextColor="#617586"
-                        autoCapitalize="characters"
-                        value={code}
-                        onChangeText={v => {
-                          setCode(v);
-                          setVerified('');
-                        }}
-                        style={s.input}
-                      />
+                  <View style={[s.inputBox, s.codeBox]}>
+                    <Icon name="gift" size={16} color={teal} />
+                    <TextInput
+                      accessibilityLabel={t('signin.referral')}
+                      placeholder={t('signin.referralPlaceholder')}
+                      placeholderTextColor="#617586"
+                      keyboardType="number-pad"
+                      maxLength={4}
+                      value={code}
+                      onChangeText={v => setCode(v.replace(/\D/g, ''))}
+                      style={s.input}
+                    />
+                    {referralState === 'checking' && (
+                      <ActivityIndicator size="small" color={teal} />
+                    )}
+                    {referralState === 'found' && (
+                      <Text style={s.refOk}>✓</Text>
+                    )}
+                  </View>
+                  {referralState === 'found' && referrer && (
+                    <View style={s.refCard} accessibilityLiveRegion="polite">
+                      {referrer.name ? (
+                        <ReferrerAvatar
+                          uri={referrer.photo ? mediaUrl(referrer.photo) : ''}
+                          name={referrer.name}
+                        />
+                      ) : (
+                        <View style={[s.refPhoto, s.refInitials]}>
+                          <Icon name="gift" size={22} color={teal} />
+                        </View>
+                      )}
+                      <View style={s.flex}>
+                        <Text style={s.refName} numberOfLines={1}>
+                          {referrer.name || t('signin.promo')}
+                        </Text>
+                        <Text style={s.sub}>
+                          {referrer.name
+                            ? t('signin.referredYou')
+                            : t('signin.codeOk')}
+                        </Text>
+                      </View>
                     </View>
-                    <Pressable
-                      accessibilityRole="button"
-                      style={s.verify}
-                      disabled={busy}
-                      onPress={() =>
-                        run(async () => {
-                          const checked = await request<{ code: string }>(
-                            '/auth/referral',
-                            { code },
-                          );
-                          setVerified(checked.code);
-                        })
-                      }
-                    >
-                      <Text style={s.verifyText}>
-                        {verified && verified === code.trim().toUpperCase()
-                          ? '✓ যাচাই হয়েছে'
-                          : '◎ যাচাই করুন'}
-                      </Text>
-                    </Pressable>
-                  </View>
-                  <Text style={s.sub}>
-                    রেফারেল কোড থাকলে দিয়ে ‘যাচাই করুন’ চাপুন (ডেমো কোড:
-                    TVP-2026 বা GOLD100)।
-                  </Text>
+                  )}
+                  {referralState === 'invalid' ? (
+                    <Text style={s.error} accessibilityLiveRegion="polite">
+                      {t('signin.codeNotFound')}
+                    </Text>
+                  ) : (
+                    referralState !== 'found' && (
+                      <Text style={s.sub}>{t('signin.codeHint')}</Text>
+                    )
+                  )}
                 </View>
               </>
             ) : (
@@ -396,18 +461,18 @@ export function SignIn({
                   <View style={[s.checkbox, remember && s.checked]}>
                     <Text style={s.tick}>{remember ? '✓' : ''}</Text>
                   </View>
-                  <Text style={s.small}>মনে রাখুন</Text>
+                  <Text style={s.small}>{t('signin.remember')}</Text>
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
                   onPress={() =>
                     Alert.alert(
-                      'পাসওয়ার্ড পুনরুদ্ধার',
-                      'আপনার ইউজার আইডি বা মোবাইল নম্বর দিয়ে অ্যাকাউন্টের অ্যাডমিনের সঙ্গে যোগাযোগ করুন। তিনি আপনার পরিচয় যাচাই করে পাসওয়ার্ড রিসেট করতে পারবেন।',
+                      t('signin.recoverTitle'),
+                      t('signin.recoverBody'),
                     )
                   }
                 >
-                  <Text style={s.link}>পাসওয়ার্ড ভুলে গেছেন?</Text>
+                  <Text style={s.link}>{t('signin.forgot')}</Text>
                 </Pressable>
               </View>
             )}
@@ -417,7 +482,13 @@ export function SignIn({
               </Text>
             )}
             <Button
-              title={busy ? 'অপেক্ষা করুন…' : signup ? create : login}
+              title={
+                busy
+                  ? t('signin.wait')
+                  : signup
+                  ? t('signin.create')
+                  : t('signin.login')
+              }
               icon="enter"
               disabled={busy}
               onPress={submit}
@@ -425,7 +496,7 @@ export function SignIn({
             {!signup && (
               <>
                 <Button
-                  title="নতুন অ্যাকাউন্ট খুলুন (রেজিস্ট্রেশন)"
+                  title={t('signin.register')}
                   secondary
                   icon="addUser"
                   disabled={busy}
@@ -433,21 +504,18 @@ export function SignIn({
                 />
                 <View style={s.inline}>
                   <View style={s.rule} />
-                  <Text style={s.small}>অথবা সরাসরি লগইন করুন</Text>
+                  <Text style={s.small}>{t('signin.or')}</Text>
                   <View style={s.rule} />
                 </View>
                 <View style={s.inline}>
                   {['Google', 'Facebook', 'Instagram'].map(provider => (
                     <Pressable
                       accessibilityRole="button"
-                      accessibilityLabel={provider + ' লগইন বর্তমানে অনুপলব্ধ'}
+                      accessibilityLabel={t('signin.unavailable', { provider })}
                       key={provider}
                       style={s.social}
                       onPress={() =>
-                        Alert.alert(
-                          provider,
-                          'এই লগইন পদ্ধতি এখনও চালু হয়নি। আপনার ইউজার আইডি বা মোবাইল নম্বর দিয়ে লগইন করুন।',
-                        )
+                        Alert.alert(provider, t('signin.unavailableBody'))
                       }
                     >
                       <ProviderIcon provider={provider} />
@@ -522,7 +590,6 @@ const s = S.create({
     justifyContent: 'center',
     marginBottom: 6,
   },
-  heroTitle: { fontSize: 24, fontWeight: '800', color: '#fff' },
   heroSub: { fontSize: 13, color: '#e1ecf3' },
   card: {
     borderColor: '#d8c79e',
@@ -624,15 +691,42 @@ const s = S.create({
     borderRadius: 10,
     paddingHorizontal: 7,
   },
-  verify: {
-    alignSelf: 'stretch',
+  codeBox: { backgroundColor: '#fcfcfc' },
+  topRow: { flexWrap: 'wrap', rowGap: 10 },
+  langs: {
+    marginLeft: 'auto',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2,
+    padding: 3,
+    paddingLeft: 9,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#deca9c',
+    backgroundColor: '#f7f4ec',
+  },
+  lang: { paddingHorizontal: 9, paddingVertical: 5, borderRadius: 14 },
+  langOn: { backgroundColor: teal },
+  langText: { fontSize: 12, fontWeight: '700', color: teal },
+  langTextOn: { color: '#fff' },
+  refOk: { fontSize: 18, fontWeight: '800', color: '#1d8a5b' },
+  refCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    padding: 10,
+    borderRadius: 14,
+    backgroundColor: '#e6f3ee',
+    borderWidth: 1,
+    borderColor: '#bfe0d2',
+  },
+  refPhoto: { width: 48, height: 48, borderRadius: 24 },
+  refInitials: {
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 10,
-    borderRadius: 12,
-    backgroundColor: teal,
+    backgroundColor: '#c7dce0',
   },
-  verifyText: { fontSize: 12, color: '#fff', fontWeight: '700' },
-  codeBox: { backgroundColor: '#fcfcfc' },
+  refInitialsText: { color: teal, fontWeight: '800', fontSize: 17 },
+  refName: { fontSize: 16, fontWeight: '800', color: navy },
   error: { color: '#9a302e', fontSize: 13 },
 });

@@ -2,7 +2,7 @@ export const currencies = ['BDT', 'USDT', 'INR'];
 export const actions = ['deposit', 'withdraw', 'trade'];
 export const defaultSettings = {
   name: 'Cash',
-  currency: 'BDT',
+  currency: 'USDT',
   features: { deposit: true, withdraw: true, trade: true },
   instructions: { deposit: '', withdraw: '' },
   traderVisible: true,

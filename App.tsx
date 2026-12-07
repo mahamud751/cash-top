@@ -29,6 +29,8 @@ import { minute, simulatedCandles, timeframes } from './src/Candles';
 import { CandleChart, Chart, Icon, IconName } from './src/Visuals';
 import { SignIn } from './src/SignIn';
 import { DashboardOverview } from './src/DashboardOverview';
+import { LiveChat, LiveChatButton } from './src/LiveChat';
+import { DepositPage } from './src/DepositPage';
 import { clearSession, loadSession, saveSession } from './src/Session';
 import {
   digits,
@@ -61,6 +63,7 @@ import {
   type Session,
   type Settings,
   type Trader,
+  type ChatMessage,
   type Wallet,
 } from './src/Wallet';
 
@@ -258,13 +261,7 @@ function Empty({ text }: { text: string }) {
 }
 const entryValue = (e: Entry) =>
   e.kind === 'withdraw' || e.kind === 'expense' ? -e.amount : e.amount;
-const activityFilters = [
-  'All',
-  'Deposit',
-  'Trade',
-  'Withdraw',
-  'Other',
-] as const;
+const activityFilters = ['All', 'Deposit', 'Withdraw', 'Other'] as const;
 type ActivityFilter = (typeof activityFilters)[number];
 function dayLabel(time: number) {
   const date = new Date(time);
@@ -1463,13 +1460,12 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
     'menu' | 'currency' | 'notifications' | null
   >(null);
   const screenName = (name: Tab) => t(`tab.${name}`);
-  const [supportOpen, setSupportOpen] = useState(false);
-  const [supportDraft, setSupportDraft] = useState({
-    email: '',
-    phone: '',
-    note: '',
-  });
-  const supportSubmission = useRef({ details: '', token: '' });
+  const [chatOpen, setChatOpen] = useState(false);
+  const loadChat = useCallback(
+    (route: string, body?: object) =>
+      request<{ messages: ChatMessage[] }>(route, body),
+    [],
+  );
   const [selection, selectCurrency] = useState<Currency | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [tab, setTab] = useState<Tab>('Home'),
@@ -1624,32 +1620,12 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
   }
   function openSupport() {
     if (lock.current) return;
-    setError('');
-    setSupportDraft({
-      email: tab === 'Admin' ? '' : wallet?.email ?? '',
-      phone:
-        tab === 'Admin' || wallet?.phone?.startsWith('ID-')
-          ? ''
-          : wallet?.phone ?? '',
-      note: '',
-    });
-    supportSubmission.current.details = '';
-    setSupportOpen(true);
+    setPanel(null);
+    setChatOpen(true);
   }
-  function sendSupport() {
-    const details = JSON.stringify(supportDraft);
-    if (details !== supportSubmission.current.details) {
-      supportSubmission.current = { details, token: newToken() };
-    }
-    mutate(
-      '/support',
-      { ...supportDraft, requestId: supportSubmission.current.token },
-      () => {
-        setSupportOpen(false);
-        setSupportDraft({ email: '', phone: '', note: '' });
-        setTab('Support');
-      },
-    );
+  function closeChat() {
+    setChatOpen(false);
+    refresh(false);
   }
   function submit() {
     if (!action || !wallet || actionCurrency.current !== currency) return;
@@ -1689,6 +1665,38 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
       },
     );
   }
+  function submitDeposit(p: number, orderId: string) {
+    if (action !== 'deposit' || !wallet || actionCurrency.current !== currency)
+      return;
+    const details = JSON.stringify(['deposit', currency, p, orderId]);
+    if (submission.current.details !== details) {
+      submission.current = { details, token: newToken() };
+    }
+    mutate(
+      '/deposit',
+      { amount: p, orderId, requestId: submission.current.token },
+      () => {
+        setAction(null);
+        Alert.alert(t('alert.depositTitle'), t('alert.depositBody'));
+      },
+    );
+  }
+  function submitWithdraw(p: number) {
+    if (action !== 'withdraw' || !wallet || actionCurrency.current !== currency)
+      return;
+    const details = JSON.stringify(['withdraw', currency, p, wallet.rate]);
+    if (submission.current.details !== details) {
+      submission.current = { details, token: newToken() };
+    }
+    mutate(
+      '/withdraw',
+      { amount: p, rate: wallet.rate, requestId: submission.current.token },
+      () => {
+        setAction(null);
+        Alert.alert(t('alert.withdrawTitle'), t('alert.withdrawBody'));
+      },
+    );
+  }
   function selectUser(id: number) {
     if (lock.current || id === userId) return;
     epoch.current++;
@@ -1698,6 +1706,8 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
   }
   function move(next: Tab) {
     if (lock.current) return;
+    // Support opens the live chat instead of a page.
+    if (next === 'Support') return openSupport();
     if (admin && (next === 'Admin') !== (tab === 'Admin')) {
       epoch.current++;
       setWallet(null);
@@ -1888,32 +1898,6 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
             )}
             {tab === 'Activity' && (
               <Activity wallet={wallet} currency={currency} />
-            )}
-            {tab === 'Support' && (
-              <>
-                <Button label={t('support.contact')} onPress={openSupport} />
-                {!wallet.support?.length && <Empty text={t('support.empty')} />}
-                {wallet.support?.map(ticket => (
-                  <View key={ticket.id} style={s.card}>
-                    <View style={s.between}>
-                      <Text style={s.bold}>
-                        {t('support.request', { id: digits(ticket.id) })}
-                      </Text>
-                      <Text style={s.link}>
-                        {t(`support.status.${ticket.status}`)}
-                      </Text>
-                    </View>
-                    <Text style={s.small}>{day(ticket.time)}</Text>
-                    <Text style={s.body}>{ticket.note}</Text>
-                    {!!ticket.reply && (
-                      <>
-                        <Text style={s.bold}>{t('support.reply')}</Text>
-                        <Text style={s.body}>{ticket.reply}</Text>
-                      </>
-                    )}
-                  </View>
-                ))}
-              </>
             )}
             {tab === 'Admin' &&
               isAdmin &&
@@ -2140,18 +2124,12 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
           </>
         )}
       </ScrollView>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={t('support.contact')}
+      <LiveChatButton
+        unread={tab === 'Admin' ? 0 : wallet?.chatUnread ?? 0}
         onPress={openSupport}
-        style={({ pressed }) => [
-          s.supportButton,
-          { right: insets.right + 20, bottom: insets.bottom + 16 },
-          pressed && s.pressed,
-        ]}
-      >
-        <Icon name="message" color="#fff" size={24} />
-      </Pressable>
+        right={insets.right + 20}
+        bottom={insets.bottom + 16}
+      />
       <Modal
         visible={panel !== null}
         transparent
@@ -2231,6 +2209,30 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
             )}
             {panel === 'notifications' && (
               <ScrollView>
+                {!!wallet?.notices?.length && (
+                  <View style={s.noticeList}>
+                    <Text style={s.noticeHeading}>
+                      {t('notifications.announcements')}
+                    </Text>
+                    {wallet.notices.map(n => (
+                      <View key={n.id} style={s.notice}>
+                        <View style={s.noticeIcon}>
+                          <Icon name="bell" color={accent} size={18} />
+                        </View>
+                        <View style={s.grow}>
+                          <Text style={s.bold}>{n.title}</Text>
+                          <Text style={s.body}>{n.body}</Text>
+                          <Text style={s.small}>
+                            {day(n.time)} · {clock(n.time)}
+                          </Text>
+                        </View>
+                      </View>
+                    ))}
+                    <Text style={s.noticeHeading}>
+                      {t('notifications.activity')}
+                    </Text>
+                  </View>
+                )}
                 {wallet && (wallet.currency ?? 'BDT') === currency ? (
                   wallet.events.length ? (
                     wallet.events
@@ -2249,96 +2251,39 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
           </View>
         </SafeAreaView>
       </Modal>
+      <LiveChat
+        visible={chatOpen}
+        onClose={closeChat}
+        load={loadChat}
+        fileUrl={path => api + path}
+      />
+      <DepositPage
+        visible={action === 'deposit' && actionCurrency.current === currency}
+        page={wallet?.depositPage}
+        currency={currency}
+        presets={settings.presets[currency]}
+        busy={busy}
+        error={error}
+        mediaUrl={path => api + path}
+        onClose={() => setAction(null)}
+        onSubmit={submitDeposit}
+      />
+      <DepositPage
+        kind="withdraw"
+        visible={action === 'withdraw' && actionCurrency.current === currency}
+        page={wallet?.withdrawPage}
+        currency={currency}
+        available={wallet?.available ?? wallet?.balance ?? 0}
+        busy={busy}
+        error={error}
+        mediaUrl={path => api + path}
+        onClose={() => setAction(null)}
+        onSubmit={submitWithdraw}
+      />
       <Modal
-        visible={supportOpen}
-        transparent
-        animationType="slide"
-        onRequestClose={() => {
-          if (!busy) setSupportOpen(false);
-        }}
-      >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={s.overlay}
-        >
-          <SafeAreaView edges={['bottom']} style={s.sheet}>
-            <View style={s.handle} />
-            <ScrollView
-              keyboardShouldPersistTaps="handled"
-              contentContainerStyle={s.sheetContent}
-            >
-              <View style={s.supportHead}>
-                <View style={s.supportBadge}>
-                  <Icon name="message" color={accent} size={22} />
-                </View>
-                <View style={s.supportHeadText}>
-                  <Text style={s.section}>{t('support.contact')}</Text>
-                  <Text style={s.sheetNote}>{t('support.subtitle')}</Text>
-                </View>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t('a11y.close')}
-                  disabled={busy}
-                  hitSlop={8}
-                  onPress={() => setSupportOpen(false)}
-                  style={({ pressed }) => [s.sheetClose, pressed && s.pressed]}
-                >
-                  <Icon name="close" size={18} color={ink} />
-                </Pressable>
-              </View>
-              <Field
-                label={t('support.email')}
-                icon="mail"
-                value={supportDraft.email}
-                autoCapitalize="none"
-                editable={!busy}
-                keyboardType="email-address"
-                maxLength={254}
-                onChangeText={email =>
-                  setSupportDraft({ ...supportDraft, email })
-                }
-              />
-              <Field
-                label={t('support.phone')}
-                icon="phone"
-                value={supportDraft.phone}
-                editable={!busy}
-                keyboardType="phone-pad"
-                maxLength={30}
-                onChangeText={phone =>
-                  setSupportDraft({ ...supportDraft, phone })
-                }
-              />
-              <Field
-                label={t('support.note')}
-                hint={`${supportDraft.note.length}/1000`}
-                placeholder={t('support.placeholder')}
-                value={supportDraft.note}
-                editable={!busy}
-                multiline
-                maxLength={1000}
-                style={s.multiline}
-                onChangeText={note =>
-                  setSupportDraft({ ...supportDraft, note })
-                }
-              />
-              {err}
-              <Button
-                label={t('support.send')}
-                onPress={sendSupport}
-                busy={busy}
-                disabled={
-                  !supportDraft.email.trim() ||
-                  !supportDraft.phone.trim() ||
-                  !supportDraft.note.trim()
-                }
-              />
-            </ScrollView>
-          </SafeAreaView>
-        </KeyboardAvoidingView>
-      </Modal>
-      <Modal
-        visible={action !== null && actionCurrency.current === currency}
+        visible={
+          action === 'trade' && actionCurrency.current === currency
+        }
         transparent
         animationType="slide"
         onRequestClose={() => {
@@ -2507,6 +2452,7 @@ export default function App() {
             <SignIn
               notice={notice}
               request={request}
+              mediaUrl={path => (path.startsWith('/') ? api + path : path)}
               onSignIn={(next, remember) => {
                 sessionToken = next.token;
                 setSession(next);
@@ -2559,6 +2505,29 @@ const s = S.create({
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  noticeList: { gap: 10, marginBottom: 10 },
+  noticeHeading: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: muted,
+    textTransform: 'uppercase',
+    marginTop: 4,
+  },
+  notice: {
+    flexDirection: 'row',
+    gap: 12,
+    padding: 12,
+    borderRadius: 16,
+    backgroundColor: '#eef6f2',
+  },
+  noticeIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#d9eee4',
   },
   supportButton: {
     position: 'absolute',

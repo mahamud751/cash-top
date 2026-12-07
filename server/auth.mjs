@@ -1,4 +1,10 @@
-import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import {
+  createHash,
+  randomBytes,
+  randomInt,
+  scrypt,
+  timingSafeEqual,
+} from 'node:crypto';
 import { promisify } from 'node:util';
 
 const derive = promisify(scrypt);
@@ -131,6 +137,38 @@ export function createAuth(db, take) {
   }
   if (!columns.includes('referral'))
     db.exec("ALTER TABLE users ADD COLUMN referral TEXT NOT NULL DEFAULT ''");
+  // Every account has its own 4-digit refer code; referred_by keeps the
+  // referrer's account even if the admin later changes their code.
+  const userColumns = db
+    .prepare('PRAGMA table_info(users)')
+    .all()
+    .map(column => column.name);
+  if (!userColumns.includes('refer_code'))
+    db.exec('ALTER TABLE users ADD COLUMN refer_code TEXT');
+  if (!userColumns.includes('referred_by'))
+    db.exec('ALTER TABLE users ADD COLUMN referred_by INTEGER');
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS users_refer_code ON users(refer_code)',
+  );
+  const codeTaken = db.prepare('SELECT id FROM users WHERE refer_code=?');
+  function newReferCode() {
+    for (let i = 0; i < 200; i++) {
+      const code = String(1000 + randomInt(9000));
+      if (!codeTaken.get(code)) return code;
+    }
+    for (let n = 1000; n <= 9999; n++)
+      if (!codeTaken.get(String(n))) return String(n);
+    throw new HttpError(503, 'No refer codes are left');
+  }
+  const withoutCode = db
+    .prepare('SELECT id FROM users WHERE refer_code IS NULL')
+    .all();
+  const giveCode = db.prepare('UPDATE users SET refer_code=? WHERE id=?');
+  for (const { id } of withoutCode) giveCode.run(newReferCode(), id);
+  // Older sign-ups stored the referrer's account number as the code.
+  db.exec(`UPDATE users SET referred_by=CAST(referral AS INTEGER)
+    WHERE referred_by IS NULL AND referral GLOB '[0-9]*'
+      AND CAST(referral AS INTEGER) IN (SELECT id FROM users)`);
   db.exec('CREATE INDEX IF NOT EXISTS users_phone ON users(phone)');
   const byPhone = db.prepare(
     'SELECT * FROM users WHERE phone=? AND deleted=0 LIMIT 2',
@@ -148,10 +186,33 @@ export function createAuth(db, take) {
         'Mobile number or user ID is already registered',
       );
   }
-  function referral(value) {
+  // A referral code is the referrer's 4-digit refer code; the two original
+  // promotional codes still work but name no one.
+  const referrerByCode = db.prepare(
+    'SELECT id, name, refer_code FROM users WHERE refer_code=? AND deleted=0 AND blocked=0',
+  );
+  function referrerPhoto(id) {
+    try {
+      return (
+        db.prepare('SELECT url FROM wallet_photos WHERE user_id=?').get(id)
+          ?.url ?? ''
+      );
+    } catch {
+      return '';
+    }
+  }
+  function lookupReferral(value) {
     const code = text(value).toUpperCase();
-    check(['TVP-2026', 'GOLD100'].includes(code), 'Invalid referral code');
-    return code;
+    if (['TVP-2026', 'GOLD100'].includes(code))
+      return { code, name: '', photo: '', referrerId: null };
+    const user = /^\d{4}$/.test(code) && referrerByCode.get(code);
+    check(user, 'Invalid referral code');
+    return {
+      code: user.refer_code,
+      name: user.name,
+      photo: referrerPhoto(user.id),
+      referrerId: user.id,
+    };
   }
   const find = db.prepare('SELECT * FROM users WHERE email=?');
 
@@ -181,9 +242,11 @@ export function createAuth(db, take) {
     },
     account(id) {
       return id === 0
-        ? { email: '', phone: '', admin: 0 }
+        ? { email: '', phone: '', admin: 0, referCode: '' }
         : db
-            .prepare('SELECT email, phone, admin FROM users WHERE id=?')
+            .prepare(
+              'SELECT email, phone, admin, refer_code AS referCode FROM users WHERE id=?',
+            )
             .get(id);
     },
     // A member edits their own name and phone; email stays the sign-in name.
@@ -265,6 +328,14 @@ export function createAuth(db, take) {
         label = 'User details changed';
         apply = () =>
           set('name=?, email=?, phone=?', name, email || null, phone);
+      } else if (data.action === 'refer-code') {
+        const code = text(data.code);
+        check(/^\d{4}$/.test(code), 'Enter a 4-digit refer code');
+        const owner = codeTaken.get(code);
+        if (owner && owner.id !== user.id)
+          throw new HttpError(409, 'This refer code is already used');
+        label = `Refer code changed to ${code}`;
+        apply = () => set('refer_code=?', code);
       } else if (data.action === 'password') {
         checkPassword(data.password);
         const salt = randomBytes(16).toString('hex');
@@ -319,7 +390,10 @@ export function createAuth(db, take) {
       db.exec('COMMIT');
     },
     async enter(route, data, address) {
-      if (route === '/auth/referral') return { code: referral(data.code) };
+      if (route === '/auth/referral') {
+        const { referrerId, ...shown } = lookupReferral(data.code);
+        return shown;
+      }
       const demo = route === '/auth/demo';
       if (demo) {
         const preview = data.registration === true;
@@ -335,7 +409,9 @@ export function createAuth(db, take) {
       checkPassword(password);
       if (demo || route === '/auth/register') {
         const { name, phone } = profile(data, email);
-        const code = text(data.referral) ? referral(data.referral) : '';
+        const referred = text(data.referral)
+          ? lookupReferral(data.referral)
+          : { code: '', referrerId: null };
         if (email && find.get(email))
           throw new HttpError(409, 'Email is already registered');
         checkIdentifier(phone);
@@ -345,9 +421,19 @@ export function createAuth(db, take) {
         checkIdentifier(phone);
         const result = db
           .prepare(
-            'INSERT INTO users(email,name,phone,salt,hash,time,referral) VALUES(?,?,?,?,?,?,?) ON CONFLICT DO NOTHING',
+            'INSERT INTO users(email,name,phone,salt,hash,time,referral,referred_by,refer_code) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING',
           )
-          .run(email || null, name, phone, salt, hash, Date.now(), code);
+          .run(
+            email || null,
+            name,
+            phone,
+            salt,
+            hash,
+            Date.now(),
+            referred.code,
+            referred.referrerId,
+            newReferCode(),
+          );
         if (!result.changes)
           throw new HttpError(409, 'Email is already registered');
         return demo

@@ -20,10 +20,18 @@ import {
 
 import {
   createAdminSessions,
+  createChat,
   createManagement,
+  createNotices,
   createSupport,
   permissions,
 } from './management.mjs';
+import {
+  commissionOf,
+  createPaymentPages,
+  logoOwner,
+  validatePage,
+} from './deposit-page.mjs';
 
 const db = new DatabaseSync(process.env.CASH_DB || 'server/cash.sqlite');
 const pin = process.env.CASH_ADMIN_PIN || randomBytes(6).toString('hex');
@@ -99,6 +107,9 @@ const readAudit = db.prepare('SELECT * FROM admin_audit ORDER BY id DESC');
 const management = createManagement(db, take, addAudit);
 const adminSessions = createAdminSessions(db, pin);
 const support = createSupport(db);
+const chat = createChat(db);
+const notices = createNotices(db);
+const paymentPages = createPaymentPages(db);
 const rateDay = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Dhaka',
   year: 'numeric',
@@ -184,7 +195,7 @@ const imageTypes = [
 const maxUpload = 2 * 1024 * 1024;
 // Stores a photo for one owner (a user id, or a negative id for a trader desk),
 // replacing that owner's previous upload, and returns its served path.
-function storeImage(owner, image, link) {
+function storeImage(owner, image, link, keepOthers = false) {
   requireValue(
     typeof image === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(image),
     'Choose a photo to upload',
@@ -201,7 +212,8 @@ function storeImage(owner, image, link) {
   const url = `/media/u/${id}.${ext}`;
   db.exec('BEGIN IMMEDIATE');
   try {
-    db.prepare('DELETE FROM uploads WHERE user_id=?').run(owner);
+    if (!keepOthers)
+      db.prepare('DELETE FROM uploads WHERE user_id=?').run(owner);
     db.prepare('INSERT INTO uploads VALUES(?,?,?,?,?)').run(
       id,
       owner,
@@ -282,6 +294,12 @@ for (const [code, value] of Object.entries(defaultFx))
   db.prepare('INSERT OR IGNORE INTO fx VALUES(?,?)').run(code, value);
 const fxScale = 10000;
 const precisionOf = { BDT: 2, USDT: 6, INR: 2 };
+// Minor units as plain text, such as 25.00 or 1.5 for USDT.
+function plainAmount(amount, currency) {
+  const places = precisionOf[currency];
+  const text = (amount / 10 ** places).toFixed(places);
+  return places > 2 ? text.replace(/(\.\d\d\d*?)0+$/, '$1') : text;
+}
 function readFx() {
   const fx = { USDT: fxScale };
   for (const row of db.prepare('SELECT currency, per_usdt FROM fx').all())
@@ -333,6 +351,7 @@ function state(currency, user) {
     ...walletTotals(stored, currency, fx),
     currency,
     userId: user.id,
+    referCode: account.referCode ?? '',
     name: user.name,
     email: account.email,
     phone: account.phone,
@@ -343,6 +362,8 @@ function state(currency, user) {
     events,
     fx,
     settings: readSettings(),
+    depositPage: paymentPages.read('deposit'),
+    withdrawPage: paymentPages.read('withdraw'),
     rate: db.prepare('SELECT rate FROM config WHERE id=1').get().rate,
     rateChangedToday: rateChangedToday(),
   };
@@ -364,6 +385,8 @@ function walletResponse(wallet, admin) {
   return {
     ...wallet,
     support: support.own(wallet.userId),
+    chatUnread: chat.unread(wallet.userId),
+    notices: notices.recent(),
     events: wallet.events.map(({ note, ...entry }) => entry),
   };
 }
@@ -372,11 +395,39 @@ const readAllEvents = db.prepare(
   'SELECT user_id, currency, kind, amount, status FROM events',
 );
 const readPending = db.prepare(`
-  SELECT e.id,e.user_id,e.currency,e.amount,e.time,e.kind,
+  SELECT e.id,e.user_id,e.currency,e.amount,e.time,e.kind,e.note,
     COALESCE(u.name,'Original demo wallet') AS name
   FROM events e LEFT JOIN users u ON u.id=e.user_id
   WHERE e.kind=? AND e.status='pending' ORDER BY e.id
 `);
+// Wallet totals the admin can set directly, and the entry kind that moves each.
+const editableTotals = {
+  balance: 'adjustment',
+  deposit: 'deposit',
+  profit: 'trade',
+  income: 'income',
+  expense: 'expense',
+  adjustment: 'adjustment',
+  withdrawn: 'withdraw',
+};
+const editableLabels = {
+  balance: 'Balance',
+  deposit: 'Deposits',
+  profit: 'Trading P/L',
+  income: 'Other income',
+  expense: 'Expenses',
+  adjustment: 'Adjustments',
+  withdrawn: 'Withdrawn',
+};
+// Accounts opened with a referral code, with the referrer when the code is a Refer No.
+const readReferrals = db.prepare(`
+  SELECT u.id, u.name, u.phone, u.time, u.referral AS code,
+    u.refer_code AS referCode, r.id AS referrerId, r.name AS referrerName,
+    r.phone AS referrerPhone, r.refer_code AS referrerCode
+  FROM users u
+  LEFT JOIN users r ON r.id = u.referred_by
+  WHERE u.referral <> '' AND u.deleted = 0
+  ORDER BY u.id DESC`);
 function overview(actor) {
   const can = permission => !actor || actor.permissions.includes(permission);
   const pending = can('withdrawals') ? readPending.all('withdraw') : [];
@@ -393,6 +444,8 @@ function overview(actor) {
     audit: can('audit') ? readAudit.all() : [],
     fx: can('trading') || can('overview') ? fx : undefined,
     settings: can('settings') || can('trading') ? readSettings() : undefined,
+    depositPage: can('settings') ? paymentPages.read('deposit') : undefined,
+    withdrawPage: can('settings') ? paymentPages.read('withdraw') : undefined,
     trader: can('settings')
       ? Object.fromEntries(currencies.map(code => [code, readDesk.get(code)]))
       : undefined,
@@ -404,6 +457,10 @@ function overview(actor) {
     rateHistory: can('trading') ? rateHistory() : undefined,
     managers: actor ? undefined : management.list(),
     support: can('support') ? support.list() : [],
+    referrals: can('users') ? readReferrals.all() : undefined,
+    chats: can('support') ? chat.conversations() : [],
+    chatAuto: can('support') ? chat.autoSettings() : undefined,
+    notices: can('notifications') ? notices.list() : [],
   };
   if (!can('overview') && !can('users')) return result;
   const users = [
@@ -417,7 +474,7 @@ function overview(actor) {
     },
     ...db
       .prepare(
-        'SELECT id, name, email, phone, time, blocked, deleted, admin FROM users ORDER BY id DESC',
+        'SELECT id, name, email, phone, time, blocked, deleted, admin, refer_code AS referCode FROM users ORDER BY id DESC',
       )
       .all(),
   ];
@@ -583,6 +640,21 @@ const server = http.createServer(async (req, res) => {
     const route = url.pathname === '/console/' ? '/console' : url.pathname;
     const file = req.method === 'GET' && consoleFiles[route];
     if (file) return sendConsole(res, file);
+    const chatFile =
+      req.method === 'GET' &&
+      /^\/media\/c\/([a-f0-9]{32})\.(?:jpg|png|webp|pdf)$/.exec(route);
+    if (chatFile) {
+      take('ip:' + clientAddress(req), 300, 60000);
+      const file = chat.file(chatFile[1]);
+      if (!file) throw new HttpError(404, 'File not found');
+      res.writeHead(200, {
+        'Content-Type': file.type,
+        'Cache-Control': 'private, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+      });
+      return res.end(Buffer.from(file.data));
+    }
     const uploaded = req.method === 'GET' && uploadPath.exec(route);
     if (uploaded) {
       take('ip:' + clientAddress(req), 300, 60000);
@@ -636,7 +708,10 @@ const server = http.createServer(async (req, res) => {
     // Photo uploads arrive as base64, so they get a larger limit.
     const limit =
       (route === '/profile/upload' && sessionUser) ||
-      (route === '/admin/trader/upload' && admin)
+      (route === '/admin/trader/upload' && admin) ||
+      (route === '/admin/deposit-page/upload' && admin) ||
+      (route === '/chat' && sessionUser) ||
+      (route === '/admin/chat' && admin)
         ? 3 * 1024 * 1024
         : 8192;
     requireValue(
@@ -716,6 +791,57 @@ const server = http.createServer(async (req, res) => {
       db.exec('COMMIT');
       return respond(res, 200, { ok: true });
     }
+    if (route === '/admin/chats' && req.method === 'GET')
+      return respond(res, 200, { chats: chat.conversations() });
+    if (route === '/admin/chat/auto' && req.method === 'POST') {
+      chat.saveAuto(data);
+      addAudit.run(
+        Date.now(),
+        'Chat auto replies updated',
+        'BDT',
+        `${data.enabled ? 'On' : 'Off'} · by ${
+          actor?.email ?? 'Administrator'
+        }`,
+      );
+      return respond(res, 200, { chatAuto: chat.autoSettings() });
+    }
+    if (route === '/admin/chat') {
+      const id = targetUser(
+        Number(data.userId ?? url.searchParams.get('userId')),
+      ).id;
+      if (req.method === 'POST')
+        chat.reply(id, data, actor?.email ?? 'Administrator');
+      const since = Number(data.after ?? url.searchParams.get('after') ?? 0);
+      return respond(res, 200, chat.forSupport(id, since));
+    }
+    if (route === '/admin/notice' && req.method === 'POST') {
+      const author = actor?.email ?? 'Administrator';
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        if (data.deleteId !== undefined) notices.remove(data.deleteId);
+        else notices.add(data, author);
+        addAudit.run(
+          Date.now(),
+          data.deleteId !== undefined
+            ? 'Notification deleted'
+            : 'Notification sent',
+          'BDT',
+          `${
+            data.deleteId !== undefined ? '#' + data.deleteId : data.title
+          } · by ${author}`,
+        );
+        db.exec('COMMIT');
+      } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+      }
+      return respond(res, 200, { notices: notices.list() });
+    }
+    if (route === '/chat' && !admin) {
+      if (req.method === 'POST') chat.send(sessionUser.id, data);
+      const since = Number(data.after ?? url.searchParams.get('after') ?? 0);
+      return respond(res, 200, chat.forUser(sessionUser.id, since));
+    }
     const user = admin
       ? targetUser(Number(data.userId ?? url.searchParams.get('userId') ?? 0))
       : sessionUser;
@@ -764,6 +890,35 @@ const server = http.createServer(async (req, res) => {
     if (route === '/profile/password' && !admin) {
       await auth.changePassword(req, user, data);
       return respond(res, 200, walletResponse(state(currency, user), false));
+    }
+    if (route === '/admin/deposit-page/upload') {
+      // Stores a logo; the console puts its address in the page before saving.
+      let url = '';
+      storeImage(logoOwner, data.image, link => (url = link), true);
+      return respond(res, 200, { url });
+    }
+    if (route === '/admin/deposit-page') {
+      // data.kind picks the page; older consoles only sent the deposit page.
+      const kind = data.kind ?? 'deposit';
+      const page = validatePage(kind, data.page, logo => photoUrl(logo, ''));
+      paymentPages.write(kind, page);
+      // Drop uploaded logos neither page uses any more.
+      const used = paymentPages
+        .logos()
+        .map(url => uploadPath.exec(url)?.[1])
+        .filter(Boolean);
+      db.prepare(
+        `DELETE FROM uploads WHERE user_id=? AND id NOT IN (${used
+          .map(() => '?')
+          .join(',')})`,
+      ).run(logoOwner, ...used);
+      addAudit.run(
+        Date.now(),
+        kind === 'withdraw' ? 'Withdraw page updated' : 'Deposit page updated',
+        currency,
+        actor?.email ?? '',
+      );
+      return respond(res, 200, { [`${kind}Page`]: paymentPages.read(kind) });
     }
     if (route === '/admin/trader/upload') {
       const fields =
@@ -839,6 +994,9 @@ const server = http.createServer(async (req, res) => {
       data.previousSettings,
       data.fx,
       ...(route === '/admin/trader' ? [data.trader] : []),
+      ...(route === '/deposit' && data.orderId !== undefined
+        ? [data.orderId]
+        : []),
       ...(route === '/admin/rate' && data.apply ? ['apply'] : []),
     ]);
     db.exec('BEGIN IMMEDIATE');
@@ -921,7 +1079,19 @@ const server = http.createServer(async (req, res) => {
         s.settings.presets[currency].includes(amount),
         'Choose a deposit preset',
       );
-      record('deposit', amount, 'pending');
+      // Older apps send no order ID; the new deposit page always does.
+      const orderId =
+        data.orderId === undefined ? '' : String(data.orderId).trim();
+      requireValue(
+        data.orderId === undefined ||
+          (typeof data.orderId === 'string' &&
+            orderId.length > 0 &&
+            orderId.length <= 80),
+        'Enter the order ID of your payment',
+      );
+      record('deposit', amount, 'pending', {
+        note: orderId ? `Order ID: ${orderId}` : '',
+      });
     } else if (route === '/trade' || route === '/withdraw') {
       requireValue(
         Number.isSafeInteger(amount) && amount > 0 && amount <= s.available,
@@ -936,7 +1106,22 @@ const server = http.createServer(async (req, res) => {
           stake: amount,
           rate: s.rate,
         });
-      } else record('withdraw', amount, 'pending');
+      } else {
+        // The commission is taken from the amount; the user receives the rest.
+        const rate = paymentPages.read('withdraw').commission ?? 0;
+        const fee = commissionOf(amount, rate);
+        record('withdraw', amount, 'pending', {
+          note: rate
+            ? `Commission ${rate / 100}%: ${plainAmount(
+                fee,
+                currency,
+              )} ${currency} · Pay out: ${plainAmount(
+                amount - fee,
+                currency,
+              )} ${currency}`
+            : '',
+        });
+      }
     } else if (route === '/admin/rate') {
       requireValue(
         Number.isInteger(data.rate) && Math.abs(data.rate) <= 10000,
@@ -1042,6 +1227,34 @@ const server = http.createServer(async (req, res) => {
         (entry.kind === 'deposit' ? 'Deposit ' : 'Withdrawal ') + data.status,
         `Transaction #${data.id}`,
       );
+    } else if (route === '/admin/balance') {
+      // Sets one wallet total to an exact value with a single entry of the
+      // matching kind. The change is worked out from the current totals, so a
+      // stale screen cannot double-apply it, and every other total follows.
+      const field = data.field ?? 'balance';
+      const kind = editableTotals[field];
+      requireValue(kind, 'Choose a wallet total to edit');
+      const target = data.value ?? data.balance;
+      requireValue(
+        Number.isSafeInteger(target) &&
+          (target >= 0 || field === 'profit' || field === 'adjustment'),
+        'Enter an amount of 0 or more',
+      );
+      requireValue(
+        note.length <= 200,
+        'Enter a reason of up to 200 characters',
+      );
+      const change = target - s[field];
+      requireValue(change !== 0, 'The amount is already this value');
+      const result = record(kind, change, 'completed', {
+        note: note || 'Edited by admin',
+      });
+      audit(
+        `${editableLabels[field]} edited`,
+        `${kind} #${result.lastInsertRowid}: ${s[field]} → ${target}${
+          note ? ` (${note})` : ''
+        }`,
+      );
     } else if (route === '/admin/entry' || route === '/admin/reverse') {
       requireValue(
         note.length > 0 && note.length <= 200,
@@ -1088,7 +1301,9 @@ const server = http.createServer(async (req, res) => {
     const next = state(currency, user);
     requireValue(
       next.balance >= 0 &&
-        (!['/admin/entry', '/admin/reverse'].includes(route) ||
+        (!['/admin/entry', '/admin/reverse', '/admin/balance'].includes(
+          route,
+        ) ||
           next.available >= 0 ||
           next.available >= s.available),
       'This change would leave insufficient wallet funds',

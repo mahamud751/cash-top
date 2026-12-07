@@ -26,6 +26,15 @@ const paths = {
     'm9 2 2 6 6 2-6 2-2 6-2-6-6-2 6-2z M18 14l1 3 3 1-3 1-1 3-1-3-3-1 3-1z',
   menu: 'M3 3h7v9H3z M14 3h7v5h-7z M3 16h7v5H3z M14 12h7v9h-7z',
   message: 'M3 4h18v13H9l-6 4V4z M7 9h10m-10 4h7',
+  headset:
+    'M4 15v-3a8 8 0 0 1 16 0v3 M4 13h3.5v6H4z M16.5 13H20v6h-3.5z M18 19c0 1.7-1.5 2.5-4 2.5h-1.5',
+  send: 'M4 12 20 4l-4 16-4-6-8-2z M12 14l8-10',
+  attach:
+    'M20 11.5 12.4 19a5 5 0 0 1-7.1-7.1l7.8-7.8a3.3 3.3 0 0 1 4.7 4.7l-7.8 7.8a1.7 1.7 0 0 1-2.4-2.4l7.1-7.1',
+  clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0z M12 7v5l3.5 2',
+  smile:
+    'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0z M8 14q4 4 8 0 M9 9.5h.01 M15 9.5h.01',
+  file: 'M14 3H6v18h12V7z M14 3v4h4 M9 13h6 M9 17h4',
   bell: 'M5 16c2-2 2-4 2-7a5 5 0 0 1 10 0c0 3 0 5 2 7l1 2H4z M10 21q2 2 4 0',
   home: 'M3 10 12 3l9 7v10h-6v-6H9v6H3z',
   trade:
@@ -383,3 +392,65 @@ export function CardGradient({ from, to }: { from: string; to: string }) {
     </View>
   );
 }
+
+const AnimatedPath = Animated.createAnimatedComponent(Path);
+const WAVE =
+  'M4 20 C22 18 34 18 42 16 C50 13 56 16 62 26 C68 38 70 46 76 45 ' +
+  'C82 44 84 19 90 17 C96 15 99 27 105 29 C110 31 114 30 118 29';
+const WAVE_LENGTH = 200;
+
+// A gold market-style line that draws itself in a loop on the income card.
+export function IncomeWave({ color = '#f2c230' }: { color?: string }) {
+  const draw = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(draw, {
+          toValue: 1,
+          duration: 1800,
+          easing: Easing.inOut(Easing.cubic),
+          useNativeDriver: false,
+        }),
+        Animated.delay(1400),
+        Animated.timing(draw, {
+          toValue: 2,
+          duration: 700,
+          easing: Easing.in(Easing.quad),
+          useNativeDriver: false,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [draw]);
+  return (
+    <View pointerEvents="none" style={waveStyles.box}>
+      <Svg width="100%" height="100%" viewBox="0 0 122 50">
+        <Path
+          d={WAVE}
+          stroke={color}
+          strokeOpacity={0.15}
+          strokeWidth={3}
+          fill="none"
+          strokeLinecap="round"
+        />
+        <AnimatedPath
+          d={WAVE}
+          stroke={color}
+          strokeWidth={3}
+          fill="none"
+          strokeLinecap="round"
+          strokeDasharray={[WAVE_LENGTH, WAVE_LENGTH]}
+          strokeDashoffset={draw.interpolate({
+            inputRange: [0, 1, 2],
+            outputRange: [WAVE_LENGTH, 0, -WAVE_LENGTH],
+          })}
+        />
+      </Svg>
+    </View>
+  );
+}
+
+const waveStyles = StyleSheet.create({
+  box: { width: 110, height: 46, alignSelf: 'center' },
+});

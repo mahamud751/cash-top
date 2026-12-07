@@ -56,6 +56,7 @@ export const permissions = [
   'trading',
   'settings',
   'support',
+  'notifications',
   'audit',
 ];
 
@@ -63,6 +64,7 @@ const routePermissions = {
   '/admin/audit': 'users',
   '/admin/user': 'users',
   '/admin/entry': 'users',
+  '/admin/balance': 'users',
   '/admin/reverse': 'users',
   '/admin/rate': 'trading',
   '/admin/fx': 'trading',
@@ -70,7 +72,14 @@ const routePermissions = {
   '/admin/settings': 'settings',
   '/admin/trader': 'settings',
   '/admin/trader/upload': 'settings',
+  '/admin/deposit-page': 'settings',
+  '/admin/deposit-page/upload': 'settings',
   '/admin/support': 'support',
+  '/admin/chats': 'support',
+  '/admin/chat': 'support',
+  '/admin/chat/auto': 'support',
+  '/admin/notices': 'notifications',
+  '/admin/notice': 'notifications',
 };
 
 export function createManagement(db, take, audit) {
@@ -334,6 +343,328 @@ export function createSupport(db) {
         updated === 1,
         'Support request changed. Reload and try again.',
       );
+    },
+  };
+}
+
+const textOf = (value, max) => {
+  const text = typeof value === 'string' ? value.trim() : '';
+  return text.length > 0 && text.length <= max ? text : '';
+};
+
+const welcomeGap = 6 * 60 * 60 * 1000;
+const maxChatFile = 2 * 1024 * 1024;
+const chatFileTypes = [
+  [
+    'image/jpeg',
+    'jpg',
+    'image',
+    b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
+  ],
+  [
+    'image/png',
+    'png',
+    'image',
+    b => b.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')),
+  ],
+  [
+    'image/webp',
+    'webp',
+    'image',
+    b =>
+      b.toString('latin1', 0, 4) === 'RIFF' &&
+      b.toString('latin1', 8, 12) === 'WEBP',
+  ],
+  [
+    'application/pdf',
+    'pdf',
+    'pdf',
+    b => b.toString('latin1', 0, 5) === '%PDF-',
+  ],
+];
+export const defaultAutoReply = {
+  enabled: true,
+  welcome:
+    'হ্যালো! মেসেজ করার জন্য ধন্যবাদ। আমাদের সাপোর্ট টিম খুব শীঘ্রই আপনাকে উত্তর দেবে।',
+  rules: '',
+};
+// Each line is "keyword, other keyword = reply".
+export function parseRules(rules) {
+  return String(rules)
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line.includes('='))
+    .map(line => {
+      const at = line.indexOf('=');
+      return {
+        keywords: line
+          .slice(0, at)
+          .split(',')
+          .map(k => k.trim().toLowerCase())
+          .filter(Boolean),
+        reply: line.slice(at + 1).trim(),
+      };
+    })
+    .filter(rule => rule.keywords.length && rule.reply);
+}
+
+// Live chat: one conversation per user, with messages from the user or support.
+export function createChat(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS chat_messages (
+      id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL,
+      sender TEXT NOT NULL CHECK(sender IN ('user','support')),
+      text TEXT NOT NULL, time INTEGER NOT NULL, author TEXT NOT NULL DEFAULT '',
+      seen INTEGER NOT NULL DEFAULT 0, request_id TEXT,
+      UNIQUE(user_id, request_id)
+    );
+    CREATE INDEX IF NOT EXISTS chat_user ON chat_messages(user_id, id);
+    CREATE TRIGGER IF NOT EXISTS remove_deleted_chat AFTER UPDATE OF deleted ON users
+      WHEN NEW.deleted=1 BEGIN DELETE FROM chat_messages WHERE user_id=NEW.id; END;
+    CREATE TABLE IF NOT EXISTS chat_files (
+      id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, type TEXT NOT NULL,
+      data BLOB NOT NULL, time INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS chat_files_user ON chat_files(user_id);
+    CREATE TRIGGER IF NOT EXISTS remove_deleted_chat_files AFTER UPDATE OF deleted ON users
+      WHEN NEW.deleted=1 BEGIN DELETE FROM chat_files WHERE user_id=NEW.id; END;
+  `);
+  const columns = db
+    .prepare('PRAGMA table_info(chat_messages)')
+    .all()
+    .map(column => column.name);
+  for (const [name, definition] of Object.entries({
+    file: "TEXT NOT NULL DEFAULT ''",
+    file_name: "TEXT NOT NULL DEFAULT ''",
+    file_type: "TEXT NOT NULL DEFAULT ''",
+  }))
+    if (!columns.includes(name))
+      db.exec(`ALTER TABLE chat_messages ADD COLUMN ${name} ${definition}`);
+  const fields =
+    'id,sender,text,time,file,file_name AS fileName,file_type AS fileType';
+  const insertFile = db.prepare('INSERT INTO chat_files VALUES(?,?,?,?,?)');
+  const readFile = db.prepare('SELECT type, data FROM chat_files WHERE id=?');
+  // Checks an attachment and stores it; returns its served path, name and kind.
+  function storeFile(userId, file) {
+    requireValue(
+      file &&
+        typeof file.data === 'string' &&
+        /^[A-Za-z0-9+/]+={0,2}$/.test(file.data),
+      'Choose a file to send',
+    );
+    const bytes = Buffer.from(file.data, 'base64');
+    requireValue(
+      bytes.length > 0 && bytes.length <= maxChatFile,
+      'Send a file up to 2 MB',
+    );
+    const match = chatFileTypes.find(([, , , test]) => test(bytes));
+    requireValue(match, 'Send a photo (JPEG, PNG, WebP) or a PDF');
+    const [type, ext, kind] = match;
+    const id = randomBytes(16).toString('hex');
+    insertFile.run(id, userId, type, bytes, Date.now());
+    const name =
+      typeof file.name === 'string' && file.name.trim()
+        ? file.name.trim().slice(0, 120)
+        : `${kind === 'pdf' ? 'document' : 'photo'}.${ext}`;
+    return { url: `/media/c/${id}.${ext}`, name, kind };
+  }
+  const after = db.prepare(
+    `SELECT ${fields} FROM chat_messages WHERE user_id=? AND id>? ORDER BY id LIMIT 200`,
+  );
+  const latest = db.prepare(
+    `SELECT * FROM (SELECT ${fields} FROM chat_messages WHERE user_id=? ORDER BY id DESC LIMIT 200) ORDER BY id`,
+  );
+  const insert = db.prepare(
+    `INSERT INTO chat_messages(user_id,sender,text,time,author,request_id,file,file_name,file_type)
+     VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id,request_id) DO NOTHING`,
+  );
+  const existing = db.prepare(
+    'SELECT id FROM chat_messages WHERE user_id=? AND request_id=?',
+  );
+  // "seen" marks a message as read by the other side.
+  const markSeen = db.prepare(
+    'UPDATE chat_messages SET seen=1 WHERE user_id=? AND sender=? AND seen=0',
+  );
+  const unread = db.prepare(
+    'SELECT COUNT(*) AS n FROM chat_messages WHERE user_id=? AND sender=? AND seen=0',
+  );
+  const conversations = db.prepare(`
+    SELECT m.user_id AS userId, COALESCE(u.name,'') AS name,
+      COALESCE(u.email,'') AS email, COALESCE(u.phone,'') AS phone,
+      CASE WHEN m.text='' AND m.file_type='pdf' THEN '📄 ' || m.file_name
+        WHEN m.text='' AND m.file<>'' THEN '📷 Photo' ELSE m.text END AS last,
+      m.sender AS lastSender, m.time,
+      (SELECT COUNT(*) FROM chat_messages x
+        WHERE x.user_id=m.user_id AND x.sender='user' AND x.seen=0) AS unread
+    FROM chat_messages m LEFT JOIN users u ON u.id=m.user_id
+    WHERE m.id=(SELECT MAX(id) FROM chat_messages WHERE user_id=m.user_id)
+    ORDER BY m.id DESC`);
+  const read = (userId, since) =>
+    Number.isSafeInteger(since) && since > 0
+      ? after.all(userId, since)
+      : latest.all(userId);
+  // The admin's view also shows who wrote each support message.
+  const afterAll = db.prepare(
+    `SELECT ${fields},author FROM chat_messages WHERE user_id=? AND id>? ORDER BY id LIMIT 200`,
+  );
+  const latestAll = db.prepare(
+    `SELECT * FROM (SELECT ${fields},author FROM chat_messages WHERE user_id=? ORDER BY id DESC LIMIT 200) ORDER BY id`,
+  );
+  const readAll = (userId, since) =>
+    Number.isSafeInteger(since) && since > 0
+      ? afterAll.all(userId, since)
+      : latestAll.all(userId);
+
+  // Auto replies: a welcome message and keyword answers, set in the console.
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS chat_auto (id INTEGER PRIMARY KEY, data TEXT NOT NULL)`,
+  );
+  db.prepare('INSERT OR IGNORE INTO chat_auto VALUES(1,?)').run(
+    JSON.stringify(defaultAutoReply),
+  );
+  const readAuto = db.prepare('SELECT data FROM chat_auto WHERE id=1');
+  const saveAuto = db.prepare('UPDATE chat_auto SET data=? WHERE id=1');
+  const autoSettings = () => ({
+    ...defaultAutoReply,
+    ...JSON.parse(readAuto.get().data),
+  });
+  const previousMessage = db.prepare(
+    'SELECT time FROM chat_messages WHERE user_id=? AND id<? ORDER BY id DESC LIMIT 1',
+  );
+  function autoReply(userId, messageId, text) {
+    const auto = autoSettings();
+    if (!auto.enabled) return;
+    const now = Date.now();
+    const before = previousMessage.get(userId, messageId);
+    const replies = [];
+    if (auto.welcome && (!before || now - before.time >= welcomeGap))
+      replies.push(auto.welcome);
+    const lower = text.toLowerCase();
+    const rule = parseRules(auto.rules).find(r =>
+      r.keywords.some(k => lower.includes(k)),
+    );
+    if (rule) replies.push(rule.reply);
+    replies.forEach((reply, i) =>
+      insert.run(
+        userId,
+        'support',
+        reply,
+        now + i + 1,
+        'Auto reply',
+        null,
+        '',
+        '',
+        '',
+      ),
+    );
+  }
+  function add(userId, sender, data, author = '') {
+    const hasFile = data.file !== undefined && data.file !== null;
+    const text = hasFile
+      ? typeof data.text === 'string'
+        ? data.text.trim().slice(0, 2000)
+        : ''
+      : textOf(data.text, 2000);
+    requireValue(hasFile || text, 'Enter a message of up to 2,000 characters');
+    const requestId = data.requestId ?? null;
+    requireValue(
+      requestId === null ||
+        (typeof requestId === 'string' && /^[a-z0-9-]{10,80}$/.test(requestId)),
+      'Invalid request identifier',
+    );
+    if (requestId !== null && existing.get(userId, requestId)) return;
+    const file = hasFile
+      ? storeFile(userId, data.file)
+      : { url: '', name: '', kind: '' };
+    const result = insert.run(
+      userId,
+      sender,
+      text,
+      Date.now(),
+      author,
+      requestId,
+      file.url,
+      file.name,
+      file.kind,
+    );
+    // A retried message is stored once, so it is answered once.
+    if (sender === 'user' && result.changes)
+      autoReply(userId, Number(result.lastInsertRowid), text);
+  }
+  return {
+    unread: userId => unread.get(userId, 'support').n,
+    // The user's side: reading marks support's messages as seen.
+    forUser(userId, since) {
+      markSeen.run(userId, 'support');
+      return { messages: read(userId, since), unread: 0 };
+    },
+    send: (userId, data) => add(userId, 'user', data),
+    conversations: () => conversations.all(),
+    forSupport(userId, since) {
+      markSeen.run(userId, 'user');
+      return { messages: readAll(userId, since) };
+    },
+    file: id => readFile.get(id),
+    clearAll() {
+      db.exec('DELETE FROM chat_messages; DELETE FROM chat_files;');
+    },
+    autoSettings,
+    saveAuto(data) {
+      const welcome =
+        typeof data.welcome === 'string' ? data.welcome.trim() : '';
+      const rules = typeof data.rules === 'string' ? data.rules.trim() : '';
+      requireValue(
+        typeof data.enabled === 'boolean' &&
+          welcome.length <= 1000 &&
+          rules.length <= 4000,
+        'Enter a welcome message of up to 1,000 characters and rules of up to 4,000',
+      );
+      const bad = rules
+        .split('\n')
+        .map(line => line.trim())
+        .find(line => line && !/^[^=]+=.+$/.test(line));
+      requireValue(
+        !bad,
+        `Write each keyword reply as "keyword = reply". Check: ${bad}`,
+      );
+      saveAuto.run(JSON.stringify({ enabled: data.enabled, welcome, rules }));
+    },
+    reply: (userId, data, author) => add(userId, 'support', data, author),
+  };
+}
+
+// Notifications the admin sends to every user.
+export function createNotices(db) {
+  db.exec(`CREATE TABLE IF NOT EXISTS notices (
+    id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
+    time INTEGER NOT NULL, author TEXT NOT NULL DEFAULT '', request_id TEXT UNIQUE
+  )`);
+  const recent = db.prepare(
+    'SELECT id,title,body,time FROM notices ORDER BY id DESC LIMIT 30',
+  );
+  const all = db.prepare(
+    'SELECT id,title,body,time,author FROM notices ORDER BY id DESC LIMIT 200',
+  );
+  const insert = db.prepare(
+    `INSERT INTO notices(title,body,time,author,request_id) VALUES(?,?,?,?,?)
+     ON CONFLICT(request_id) DO NOTHING`,
+  );
+  const remove = db.prepare('DELETE FROM notices WHERE id=?');
+  return {
+    recent: () => recent.all(),
+    list: () => all.all(),
+    add(data, author = '') {
+      const title = textOf(data.title, 120);
+      const body = textOf(data.body, 1000);
+      requireValue(
+        title && body,
+        'Enter a title of up to 120 characters and a message of up to 1,000',
+      );
+      insert.run(title, body, Date.now(), author, data.requestId ?? null);
+    },
+    remove(id) {
+      requireValue(Number.isSafeInteger(id), 'Choose a notification');
+      remove.run(id);
     },
   };
 }

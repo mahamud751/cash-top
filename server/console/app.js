@@ -9,20 +9,31 @@ const symbols = { BDT: '৳', USDT: '$', INR: '₹' };
 const pages = {
   overview: 'Overview',
   users: 'Users',
+  referrals: 'Referrals',
   deposits: 'Deposits',
   withdrawals: 'Withdrawals',
   trading: 'Trade rate',
   settings: 'App settings',
-  support: 'Support',
+  support: 'Live chat',
+  notifications: 'Notifications',
   audit: 'Audit log',
   managers: 'Managers and permissions',
 };
-const permissionLabels = { ...pages, users: 'Users and wallet accounting' };
+const permissionLabels = {
+  ...pages,
+  users: 'Users and wallet accounting',
+  support: 'Live chat with users',
+  notifications: 'Notifications to all users',
+};
 const sessionKey = 'cash.console.session';
 let consoleSession = '';
 const signedIn = () => !!consoleSession;
+// Pages that are covered by another permission.
+const pagePermission = { referrals: 'users' };
 const can = page =>
-  !!data && (!data.identity || data.identity.permissions.includes(page));
+  !!data &&
+  (!data.identity ||
+    data.identity.permissions.includes(pagePermission[page] ?? page));
 let data = null;
 let currency = 'BDT';
 let search = '';
@@ -46,6 +57,8 @@ function h(tag, props = {}, ...children) {
 // Line icons, drawn as SVG so they follow the text color.
 const iconPaths = {
   overview: 'M3 3h7v9H3z M14 3h7v5h-7z M14 12h7v9h-7z M3 16h7v5H3z',
+  referrals:
+    'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M2 21v-2a5 5 0 0 1 5-5h4 M16 14v8 M12 18h8',
   users:
     'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M22 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75',
   deposits: 'M12 3v12 M7 10l5 5 5-5 M4 17v3h16v-3',
@@ -53,7 +66,11 @@ const iconPaths = {
   trading: 'M3 17l6-6 4 4 8-8 M15 7h6v6',
   settings:
     'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
-  support: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z',
+  support:
+    'M4 15v-3a8 8 0 0 1 16 0v3 M4 13h3.5v6H4z M16.5 13H20v6h-3.5z M18 19c0 1.7-1.5 2.5-4 2.5h-1.5',
+  notifications:
+    'M5 16c2-2 2-4 2-7a5 5 0 0 1 10 0c0 3 0 5 2 7l1 2H4z M10 21q2 2 4 0',
+  send: 'M4 12 20 4l-4 16-4-6-8-2z M12 14l8-10',
   audit:
     'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z M14 2v6h6 M8 13h8 M8 17h5',
   managers: 'M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5z M9 12l2 2 4-4',
@@ -724,7 +741,13 @@ function reviewActions(item) {
 }
 function reviewTable(list, label) {
   return table(
-    [['User'], ['Requested'], ['Amount', 1], ['', 1]],
+    [
+      ['User'],
+      ['Requested'],
+      [label === 'Withdrawals' ? 'Commission and pay out' : 'Order ID'],
+      ['Amount', 1],
+      ['', 1],
+    ],
     list.map(item =>
       h(
         'tr',
@@ -735,6 +758,7 @@ function reviewTable(list, label) {
             : item.name,
         ),
         td(when(item.time)),
+        td(item.note?.replace(/^Order ID: /, '') || '—'),
         td(money(item.amount, item.currency), 1),
         td(reviewActions(item), 1),
       ),
@@ -947,6 +971,572 @@ function traderSettings() {
   );
 }
 
+// The app's "How to deposit" and "How to withdraw" pages: texts, WhatsApp
+// number, logos and (for withdrawals) the commission.
+function paymentPageSettings(kind) {
+  const withdraw = kind === 'withdraw';
+  const name = withdraw ? 'Withdraw page' : 'Deposit page';
+  const page = structuredClone(data[`${kind}Page`]);
+  // The console edits the commission as a percent; the server keeps basis points.
+  const commission = withdraw
+    ? h('input', {
+        type: 'number',
+        min: 0,
+        max: 50,
+        step: 0.01,
+        required: true,
+        value: String((page.commission ?? 0) / 100),
+        oninput: e => (page.commission = Math.round(Number(e.target.value) * 100)),
+      })
+    : null;
+  const card = h('div', { class: 'card deposit-editor' });
+  const error = h('div', { class: 'error', role: 'alert' });
+  let busy = false;
+  const text = (key, max, rows) =>
+    h(rows ? 'textarea' : 'input', {
+      value: page[key],
+      maxlength: max,
+      rows,
+      required: key !== 'whatsapp',
+      oninput: e => (page[key] = e.target.value),
+    });
+  // A logo preview with Upload and Remove buttons; set() stores the new address.
+  const logoPicker = (url, label, set) => {
+    const input = h('input', {
+      type: 'file',
+      accept: 'image/jpeg,image/png,image/webp',
+      hidden: true,
+      onchange: async () => {
+        const file = input.files[0];
+        if (!file) return;
+        error.textContent = '';
+        upload.disabled = true;
+        upload.textContent = 'Uploading…';
+        try {
+          const { url: next } = await call('/admin/deposit-page/upload', {
+            image: await imageData(file),
+          });
+          set(next);
+          draw();
+        } catch (err) {
+          error.textContent = err.message;
+          upload.disabled = false;
+          upload.textContent = url ? 'Change logo' : 'Upload logo';
+        }
+      },
+    });
+    const upload = h(
+      'button',
+      { type: 'button', onclick: () => input.click() },
+      url ? 'Change logo' : 'Upload logo',
+    );
+    return h(
+      'div',
+      { class: 'logo-picker' },
+      url
+        ? h('img', { class: 'deposit-logo', src: url, alt: label })
+        : h('span', { class: 'deposit-logo empty' }, label.slice(0, 2)),
+      input,
+      upload,
+      url &&
+        h(
+          'button',
+          {
+            type: 'button',
+            onclick: () => {
+              set('');
+              draw();
+            },
+          },
+          'Remove',
+        ),
+    );
+  };
+  const move = (i, by) => {
+    const [item] = page.methods.splice(i, 1);
+    page.methods.splice(i + by, 0, item);
+    draw();
+  };
+  const draw = () => {
+    const methods = page.methods.map((method, i) =>
+      h(
+        'div',
+        { class: 'method-row' },
+        h('span', { class: 'muted method-no' }, String(i + 1)),
+        logoPicker(method.logo, method.name || 'Logo', url => (method.logo = url)),
+        h('input', {
+          value: method.name,
+          maxlength: 40,
+          required: true,
+          'aria-label': `Payment method ${i + 1} name`,
+          placeholder: 'Method name',
+          oninput: e => (method.name = e.target.value),
+        }),
+        h(
+          'div',
+          { class: 'row' },
+          h(
+            'button',
+            {
+              type: 'button',
+              title: 'Move up',
+              disabled: i === 0,
+              onclick: () => move(i, -1),
+            },
+            '↑',
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              title: 'Move down',
+              disabled: i === page.methods.length - 1,
+              onclick: () => move(i, 1),
+            },
+            '↓',
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'danger',
+              onclick: () => {
+                page.methods.splice(i, 1);
+                draw();
+              },
+            },
+            'Delete',
+          ),
+        ),
+      ),
+    );
+    const save = h(
+      'button',
+      { class: 'primary', disabled: busy },
+      busy ? 'Saving…' : `Save ${name.toLowerCase()}`,
+    );
+    card.replaceChildren(
+      h('h2', {}, name),
+      h(
+        'p',
+        { class: 'muted small' },
+        `Everything users see on the "${page.title}" page in the app. Changes show in the app after Save.`,
+      ),
+      h(
+        'form',
+        {
+          onsubmit: async event => {
+            event.preventDefault();
+            busy = true;
+            error.textContent = '';
+            draw();
+            try {
+              await call('/admin/deposit-page', { kind, page });
+              await reload();
+              toast(`${name} saved`);
+              render();
+            } catch (err) {
+              busy = false;
+              draw();
+              error.textContent = err.message;
+            }
+          },
+        },
+        field('Page title', text('title', 60)),
+        field(
+          `How to ${kind} (steps shown in the first box)`,
+          text('steps', 2000, 6),
+        ),
+        withdraw &&
+          field(
+            'Commission (%), taken automatically from every withdrawal. The app shows it under the amount.',
+            commission,
+          ),
+        field(
+          'WhatsApp number (the WhatsApp icon opens a chat with this number; leave empty to hide the icon)',
+          text('whatsapp', 20),
+        ),
+        h('h3', {}, `Payment method logos (${page.methods.length} of 10)`),
+        h('div', { class: 'method-list' }, methods),
+        page.methods.length < 10 &&
+          h(
+            'button',
+            {
+              type: 'button',
+              onclick: () => {
+                page.methods.push({ name: '', logo: '' });
+                draw();
+              },
+            },
+            '+ Add payment method',
+          ),
+        h('h3', {}, 'Binance box'),
+        field('Title', text('binanceTitle', 60)),
+        field(
+          withdraw ? 'How users get money by Binance' : 'How to send money by Binance',
+          text('binanceText', 2000, 5),
+        ),
+        h(
+          'div',
+          { class: 'field' },
+          'Binance logo (shown on the right of the box)',
+          logoPicker(page.binanceLogo, 'Binance', url => (page.binanceLogo = url)),
+        ),
+        error,
+        save,
+      ),
+    );
+  };
+  draw();
+  return card;
+}
+
+// Live chat: the open conversation, kept so polling can add new messages in place.
+const chatState = { userId: null, lastId: 0, list: null, box: null };
+const chatUnread = () =>
+  (data?.chats ?? []).reduce((n, chat) => n + chat.unread, 0);
+function chatUserFromHash() {
+  const [page, id] = location.hash.slice(1).split('/');
+  return page === 'support' && id !== undefined && id !== ''
+    ? Number(id)
+    : null;
+}
+const chatName = chat =>
+  chat?.name || chat?.phone || `User #${chat?.userId ?? ''}`;
+function chatListItems() {
+  if (!data.chats.length)
+    return [
+      h(
+        'div',
+        { class: 'empty' },
+        'No chats yet. When a user sends a message it appears here.',
+      ),
+    ];
+  return data.chats.map(chat =>
+    h(
+      'a',
+      {
+        href: '#support/' + chat.userId,
+        class: 'chat-item' + (chat.unread ? ' unread' : ''),
+        'aria-current': chat.userId === chatState.userId ? 'true' : undefined,
+      },
+      avatar(chatName(chat)),
+      h(
+        'div',
+        { class: 'chat-item-text' },
+        h(
+          'div',
+          { class: 'chat-item-top' },
+          h('b', {}, chatName(chat)),
+          h('span', { class: 'muted small' }, when(chat.time)),
+        ),
+        h(
+          'div',
+          { class: 'muted small chat-preview' },
+          (chat.lastSender === 'support' ? 'You: ' : '') + chat.last,
+        ),
+      ),
+      chat.unread ? h('span', { class: 'count' }, chat.unread) : null,
+    ),
+  );
+}
+const bubble = message =>
+  h(
+    'div',
+    { class: 'bubble ' + (message.sender === 'user' ? 'theirs' : 'mine') },
+    message.author === 'Auto reply' &&
+      h('div', { class: 'bubble-tag' }, 'Auto reply'),
+    message.fileType === 'image' &&
+      h(
+        'a',
+        { href: message.file, target: '_blank', rel: 'noopener' },
+        h('img', { class: 'bubble-photo', src: message.file, alt: 'Photo' }),
+      ),
+    message.fileType === 'pdf' &&
+      h(
+        'a',
+        {
+          class: 'bubble-file',
+          href: message.file,
+          target: '_blank',
+          rel: 'noopener',
+        },
+        icon('audit'),
+        message.fileName || 'Document.pdf',
+      ),
+    message.text && h('div', { class: 'bubble-text' }, message.text),
+    h('div', { class: 'bubble-time' }, when(message.time)),
+  );
+const chatEmojis =
+  '😀 😁 😂 🤣 😊 😍 🥰 😘 😎 🤔 😅 😢 😭 😡 😱 🙄 😴 🤗 🙏 👍 👎 👌 ✌️ 👏 🙌 💪 🤝 👋 ❤️ 💔 🔥 ⭐ 🎉 ✅ ❌ ⚠️ 💰 💵 📈 📉'.split(
+    ' ',
+  );
+const fileAsBase64 = file =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] ?? '');
+    reader.onerror = () => reject(Error('Could not read that file'));
+    reader.readAsDataURL(file);
+  });
+function appendMessages(messages) {
+  const box = chatState.box;
+  if (!box) return;
+  const fresh = messages.filter(m => m.id > chatState.lastId);
+  if (!fresh.length) return;
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  box.querySelector('.chat-empty')?.remove();
+  box.append(...fresh.map(bubble));
+  chatState.lastId = fresh[fresh.length - 1].id;
+  if (atBottom || fresh.some(m => m.sender === 'support'))
+    box.scrollTop = box.scrollHeight;
+}
+function setNavCount(page, n) {
+  const link = app.querySelector(`nav a[href="#${page}"]`);
+  if (!link) return;
+  link.querySelector('.count')?.remove();
+  if (n) link.append(h('span', { class: 'count' }, n));
+}
+async function chatPane(userId) {
+  const result = await call(`/admin/chat?userId=${userId}`);
+  const chat = data.chats.find(c => c.userId === userId);
+  if (chat) chat.unread = 0;
+  chatState.lastId = 0;
+  chatState.box = h(
+    'div',
+    { class: 'chat-messages' },
+    result.messages.length
+      ? []
+      : h('div', { class: 'chat-empty muted' }, 'No messages yet.'),
+  );
+  appendMessages(result.messages);
+  let requestId = token();
+  const input = h('textarea', {
+    rows: 2,
+    maxlength: 2000,
+    placeholder: 'Type a reply… (Enter to send, Shift+Enter for a new line)',
+    onkeydown: e => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        form.requestSubmit();
+      }
+    },
+  });
+  const button = h(
+    'button',
+    { class: 'primary', 'aria-label': 'Send reply' },
+    icon('send'),
+    'Send',
+  );
+  const form = h(
+    'form',
+    {
+      class: 'chat-compose',
+      onsubmit: async e => {
+        e.preventDefault();
+        const text = input.value.trim();
+        if (!text || button.disabled) return;
+        button.disabled = true;
+        try {
+          const reply = await call('/admin/chat', {
+            userId,
+            text,
+            requestId,
+            after: chatState.lastId,
+          });
+          appendMessages(reply.messages);
+          input.value = '';
+          requestId = token();
+        } catch (err) {
+          toast(err.message);
+        }
+        button.disabled = false;
+        input.focus();
+      },
+    },
+    h(
+      'div',
+      { class: 'chat-tools' },
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'ghost',
+          title: 'Emoji',
+          'aria-label': 'Emoji',
+          onclick: () => emojiPanel.toggleAttribute('hidden'),
+        },
+        '😊',
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'ghost',
+          title: 'Attach a photo or PDF (up to 2 MB)',
+          'aria-label': 'Attach a photo or PDF',
+          onclick: () => picker.click(),
+        },
+        '📎',
+      ),
+    ),
+    input,
+    button,
+  );
+  const emojiPanel = h(
+    'div',
+    { class: 'emoji-panel', hidden: true },
+    chatEmojis.map(emoji =>
+      h(
+        'button',
+        {
+          type: 'button',
+          class: 'plain',
+          onclick: () => {
+            const at = input.selectionStart ?? input.value.length;
+            input.value =
+              input.value.slice(0, at) + emoji + input.value.slice(at);
+            input.focus();
+            input.selectionStart = input.selectionEnd = at + emoji.length;
+          },
+        },
+        emoji,
+      ),
+    ),
+  );
+  const picker = h('input', {
+    type: 'file',
+    accept: 'image/jpeg,image/png,image/webp,application/pdf',
+    hidden: true,
+    onchange: async () => {
+      const file = picker.files?.[0];
+      picker.value = '';
+      if (!file) return;
+      if (file.size > 2 * 1024 * 1024) return toast('Send a file up to 2 MB');
+      button.disabled = true;
+      try {
+        const reply = await call('/admin/chat', {
+          userId,
+          text: '',
+          file: { data: await fileAsBase64(file), name: file.name },
+          requestId: token(),
+          after: chatState.lastId,
+        });
+        appendMessages(reply.messages);
+      } catch (err) {
+        toast(err.message);
+      }
+      button.disabled = false;
+    },
+  });
+  setTimeout(() => {
+    chatState.box.scrollTop = chatState.box.scrollHeight;
+    input.focus();
+  });
+  return h(
+    'div',
+    { class: 'chat-pane' },
+    h(
+      'div',
+      { class: 'chat-head' },
+      avatar(chatName(chat ?? { userId })),
+      h(
+        'div',
+        {},
+        h('b', {}, chatName(chat ?? { userId })),
+        h(
+          'div',
+          { class: 'muted small' },
+          [chat?.phone, chat?.email].filter(Boolean).join(' · ') ||
+            `User #${userId}`,
+        ),
+      ),
+    ),
+    chatState.box,
+    emojiPanel,
+    picker,
+    form,
+  );
+}
+function editAutoReply() {
+  const auto = data.chatAuto ?? { enabled: false, welcome: '', rules: '' };
+  ask({
+    title: 'Auto replies',
+    text: 'Sent instantly when a user writes. The welcome message goes out on a first message, or after 6 hours of quiet. Keyword replies go out when a message contains a keyword.',
+    action: 'Save',
+    fields: [
+      {
+        name: 'enabled',
+        label: 'Send auto replies',
+        type: 'checkbox',
+        value: auto.enabled,
+      },
+      {
+        name: 'welcome',
+        label: 'Welcome message (leave empty for none)',
+        value: auto.welcome,
+        multiline: true,
+        max: 1000,
+      },
+      {
+        name: 'rules',
+        label:
+          'Keyword replies, one per line: keyword, other keyword = reply. Example: deposit, ডিপোজিট = Open Wallet and tap Deposit.',
+        value: auto.rules,
+        multiline: true,
+        max: 4000,
+      },
+    ],
+    submit: values => call('/admin/chat/auto', values),
+  });
+}
+function sendNotice() {
+  ask({
+    title: 'Send a notification to all users',
+    text: 'Every user sees it in the app under the bell icon.',
+    action: 'Send to all users',
+    fields: [
+      { name: 'title', label: 'Title', max: 120 },
+      { name: 'body', label: 'Message', multiline: true, max: 1000 },
+    ],
+    submit: (values, requestId) =>
+      call('/admin/notice', { ...values, requestId }),
+  });
+}
+function deleteNotice(notice) {
+  ask({
+    title: 'Delete this notification?',
+    text: `"${notice.title}" will no longer be shown to users.`,
+    action: 'Delete',
+    danger: true,
+    submit: () => call('/admin/notice', { deleteId: notice.id }),
+  });
+}
+
+function referrerCell(r) {
+  if (r.referrerId)
+    return h(
+      'div',
+      { class: 'who' },
+      avatar(r.referrerName || r.referrerPhone),
+      h(
+        'div',
+        {},
+        h('a', { href: `#user/${r.referrerId}` }, r.referrerName || 'User'),
+        h(
+          'div',
+          { class: 'muted small' },
+          `Refer code ${r.referrerCode || '–'} · ${r.referrerPhone || '–'}`,
+        ),
+      ),
+    );
+  return h(
+    'div',
+    {},
+    /^\d+$/.test(r.code) ? 'Deleted account' : 'Promo code',
+    h('div', { class: 'muted small' }, r.code),
+  );
+}
+
 const views = {
   overview() {
     const sum = k => data.summary.wallets[currency][k];
@@ -994,12 +1584,126 @@ const views = {
         ),
     ];
   },
+  referrals() {
+    const list = data.referrals ?? [];
+    const byReferrer = new Map();
+    for (const r of list) {
+      if (!r.referrerId) continue;
+      const entry = byReferrer.get(r.referrerId) ?? { ...r, count: 0, last: 0 };
+      entry.count++;
+      entry.last = Math.max(entry.last, r.time);
+      byReferrer.set(r.referrerId, entry);
+    }
+    const top = [...byReferrer.values()].sort(
+      (a, b) => b.count - a.count || b.last - a.last,
+    );
+    return [
+      head(
+        'Referrals',
+        h(
+          'button',
+          {
+            onclick: () =>
+              csv('referrals.csv', [
+                [
+                  'new user id',
+                  'name',
+                  'phone',
+                  'joined',
+                  'code',
+                  'referrer id',
+                  'referrer name',
+                ],
+                ...list.map(r => [
+                  r.id,
+                  r.name,
+                  r.phone,
+                  new Date(r.time).toISOString(),
+                  r.code,
+                  r.referrerId ?? '',
+                  r.referrerName ?? '',
+                ]),
+              ]),
+          },
+          icon('download'),
+          'Export CSV',
+        ),
+      ),
+      h(
+        'div',
+        { class: 'cards' },
+        stat('Referred accounts', String(list.length), true),
+        stat('Users who referred', String(top.length)),
+        stat(
+          'Promo code sign-ups',
+          String(list.filter(r => !/^\d+$/.test(r.code)).length),
+        ),
+      ),
+      h(
+        'div',
+        { class: 'card' },
+        h('h2', {}, 'Top referrers'),
+        table(
+          [['Referrer'], ['Phone'], ['Referred', 1], ['Last referral']],
+          top.map(r =>
+            h(
+              'tr',
+              {
+                class: 'link',
+                onclick: () => (location.hash = `user/${r.referrerId}`),
+              },
+              td(referrerCell(r)),
+              td(r.referrerPhone || '–'),
+              td(String(r.count), 1),
+              td(when(r.last)),
+            ),
+          ),
+          'No one has referred a user yet.',
+        ),
+      ),
+      h(
+        'div',
+        { class: 'card' },
+        h('h2', {}, 'All referred accounts'),
+        table(
+          [['New user'], ['Phone'], ['Joined'], ['Referred by']],
+          list.map(r =>
+            h(
+              'tr',
+              {},
+              td(
+                h(
+                  'div',
+                  { class: 'who' },
+                  avatar(r.name || r.phone),
+                  h(
+                    'div',
+                    {},
+                    h('a', { href: `#user/${r.id}` }, r.name || 'User'),
+                    h(
+                      'div',
+                      { class: 'muted small' },
+                      `Refer code ${r.referCode || '–'}`,
+                    ),
+                  ),
+                ),
+              ),
+              td(r.phone || '–'),
+              td(when(r.time)),
+              td(referrerCell(r)),
+            ),
+          ),
+          'No accounts were opened with a referral code yet.',
+        ),
+      ),
+    ];
+  },
   users() {
     const box = h('div');
     const filter = () => {
       const q = search.toLowerCase();
       const list = data.users.filter(u =>
-        [u.name, u.email, u.phone, '#' + u.id].some(v =>
+        [u.name, u.email, u.phone, u.referCode, '#' + u.id].some(v =>
           (v || '').toLowerCase().includes(q),
         ),
       );
@@ -1033,7 +1737,11 @@ const views = {
                     h(
                       'div',
                       { class: 'muted small' },
-                      u.id ? u.email : 'Sample data',
+                      u.id
+                        ? [u.referCode && 'Code ' + u.referCode, u.email]
+                            .filter(Boolean)
+                            .join(' · ')
+                        : 'Sample data',
                     ),
                   ),
                 ),
@@ -1105,47 +1813,69 @@ const views = {
   },
   deposits: () => reviewPage('Deposits', data.pendingDeposits),
   withdrawals: () => reviewPage('Withdrawals', data.pending),
-  support() {
+  async support() {
+    chatState.userId = chatUserFromHash();
+    chatState.box = null;
+    chatState.list = h('div', { class: 'chat-list' }, chatListItems());
+    const pane =
+      chatState.userId === null
+        ? h(
+            'div',
+            { class: 'chat-pane chat-pick muted' },
+            data.chats.length
+              ? 'Choose a chat on the left to read and reply.'
+              : 'Messages from users will appear here.',
+          )
+        : await chatPane(chatState.userId);
+    // Opening a chat marks it read, so refresh the list's counts.
+    chatState.list.replaceChildren(...chatListItems());
     return [
-      head('Support'),
+      head(
+        'Live chat',
+        h(
+          'span',
+          { class: 'pill ' + (data.chatAuto?.enabled ? 'active' : 'pending') },
+          data.chatAuto?.enabled ? 'Auto reply on' : 'Auto reply off',
+        ),
+        h('button', { onclick: editAutoReply }, 'Auto replies'),
+      ),
+      h('div', { class: 'card chat' }, chatState.list, pane),
+    ];
+  },
+  notifications() {
+    return [
+      head(
+        'Notifications',
+        h(
+          'button',
+          { class: 'primary', onclick: sendNotice },
+          icon('plus'),
+          'Send to all users',
+        ),
+      ),
       h(
         'div',
         { class: 'card' },
         table(
-          [['User'], ['Message'], ['Status'], ['Updated'], ['']],
-          data.support.map(item =>
+          [['Title'], ['Message'], ['Sent'], ['By'], ['']],
+          data.notices.map(notice =>
             h(
               'tr',
               {},
+              td(h('b', {}, notice.title)),
+              td(h('div', { class: 'message' }, notice.body)),
+              td(when(notice.time)),
+              td(notice.author),
               td(
                 h(
-                  'div',
-                  {},
-                  item.name,
-                  h(
-                    'div',
-                    { class: 'muted small' },
-                    item.email,
-                    h('br'),
-                    item.phone,
-                  ),
+                  'button',
+                  { class: 'ghost', onclick: () => deleteNotice(notice) },
+                  'Delete',
                 ),
               ),
-              td(
-                h(
-                  'div',
-                  { class: 'message' },
-                  item.note,
-                  item.reply &&
-                    h('p', { class: 'muted' }, 'Reply: ' + item.reply),
-                ),
-              ),
-              td(pill(item.status.replace(' ', '-'))),
-              td(when(item.updated)),
-              td(h('button', { onclick: () => editSupport(item) }, 'Update')),
             ),
           ),
-          'No support requests.',
+          'No notifications sent yet.',
         ),
       ),
     ];
@@ -1389,7 +2119,6 @@ const views = {
           ),
         ),
         h('h2', {}, 'Payment instructions'),
-        field('Deposit instructions shown in the app', depositNote),
         field('Withdrawal instructions shown in the app', withdrawalNote),
         h(
           'label',
@@ -1400,6 +2129,8 @@ const views = {
         error,
         h('button', { class: 'primary' }, 'Save settings'),
       ),
+      paymentPageSettings('deposit'),
+      paymentPageSettings('withdraw'),
       traderSettings(),
     ];
   },
@@ -1446,6 +2177,70 @@ async function userView(id) {
   const reversed = new Set(w.events.map(e => e.reverses));
   const manage = (action, extra = {}) =>
     call('/admin/user', { userId: id, action, ...extra });
+  // Each total can be set directly; the others are recalculated from it.
+  const effects = {
+    balance: 'Recorded as an adjustment.',
+    deposit: 'Balance changes by the same amount.',
+    profit: 'Recorded as a trade; balance changes by the same amount.',
+    income: 'Balance changes by the same amount.',
+    expense: 'Balance changes by the opposite amount.',
+    adjustment: 'Balance changes by the same amount.',
+    withdrawn: 'Balance changes by the opposite amount.',
+  };
+  const editTotal = (field, label) =>
+    ask({
+      title: `Edit ${label} (${currency})`,
+      text: `Current: ${money(w[field])}. ${
+        effects[field]
+      } The change appears in the transaction list.`,
+      action: 'Save',
+      fields: [
+        {
+          name: 'value',
+          label: `New ${label.toLowerCase()} (${currency})`,
+          value: plain(w[field], currency),
+          mode: 'decimal',
+        },
+        {
+          name: 'note',
+          label: 'Reason (optional, the user does not see it)',
+          max: 200,
+        },
+      ],
+      submit: (v, requestId) => {
+        const value = parse(v.value, currency);
+        if (!Number.isSafeInteger(value))
+          throw Error('Enter an amount, for example 1500 or 1500.50');
+        return call('/admin/balance', {
+          userId: id,
+          currency,
+          field,
+          value,
+          note: v.note,
+          requestId,
+        });
+      },
+    });
+  const editable = !user.deleted && !(user.admin && data.identity);
+  const editStat = (field, label, value, dark) =>
+    editable
+      ? h(
+          'button',
+          {
+            type: 'button',
+            class: 'card stat editable' + (dark ? ' dark' : ''),
+            title: `Edit ${label}`,
+            onclick: () => editTotal(field, label),
+          },
+          h(
+            'span',
+            { class: 'muted small' },
+            label,
+            h('span', { class: 'edit-hint' }, 'Edit'),
+          ),
+          h('b', {}, value),
+        )
+      : stat(label, value, dark);
   const buttons =
     !id || user.deleted || (user.admin && data.identity)
       ? []
@@ -1471,6 +2266,36 @@ async function userView(id) {
                 }),
             },
             'Edit details',
+          ),
+          h(
+            'button',
+            {
+              class: 'primary',
+              onclick: () => editTotal('balance', 'Balance'),
+            },
+            'Edit balance',
+          ),
+          h(
+            'button',
+            {
+              onclick: () =>
+                ask({
+                  title: 'Edit refer code',
+                  text: 'Users share this 4-digit code so friends can enter it when they register. It must not be used by another account.',
+                  action: 'Save',
+                  fields: [
+                    {
+                      name: 'code',
+                      label: 'Refer code (4 digits)',
+                      value: user.referCode ?? '',
+                      max: 4,
+                      mode: 'numeric',
+                    },
+                  ],
+                  submit: v => manage('refer-code', v),
+                }),
+            },
+            'Edit refer code',
           ),
           h(
             'button',
@@ -1591,7 +2416,12 @@ async function userView(id) {
         h(
           'span',
           { class: 'muted' },
-          [user.email, user.phone, user.time && 'Joined ' + when(user.time)]
+          [
+            user.email,
+            user.phone,
+            user.referCode && 'Refer code ' + user.referCode,
+            user.time && 'Joined ' + when(user.time),
+          ]
             .filter(Boolean)
             .join(' · '),
         ),
@@ -1601,15 +2431,15 @@ async function userView(id) {
     h(
       'div',
       { class: 'cards' },
-      stat('Balance', money(w.balance), true),
+      editStat('balance', 'Balance', money(w.balance), true),
       stat('Available to spend', money(w.available)),
-      stat('Deposits', money(w.deposit)),
-      stat('Trading P/L', money(w.profit, currency, true)),
-      stat('Other income', money(w.income)),
-      stat('Expenses', money(w.expense)),
-      stat('Adjustments', money(w.adjustment)),
+      editStat('deposit', 'Deposits', money(w.deposit)),
+      editStat('profit', 'Trading P/L', money(w.profit, currency, true)),
+      editStat('income', 'Other income', money(w.income)),
+      editStat('expense', 'Expenses', money(w.expense)),
+      editStat('adjustment', 'Adjustments', money(w.adjustment)),
       stat('Reserved', money(w.reserved)),
-      stat('Withdrawn', money(w.withdrawn)),
+      editStat('withdrawn', 'Withdrawn', money(w.withdrawn)),
     ),
     h(
       'div',
@@ -1782,7 +2612,7 @@ async function render() {
       page === 'user'
         ? await userView(Number(id))
         : page
-        ? views[page]()
+        ? await views[page]()
         : [
             head('No menus assigned'),
             h(
@@ -1802,6 +2632,7 @@ async function render() {
   const counts = {
     withdrawals: data.pending.length,
     deposits: data.pendingDeposits.length,
+    support: chatUnread(),
   };
   app.replaceChildren(
     h(
@@ -1884,12 +2715,31 @@ setInterval(async () => {
     if (
       !dialog.open &&
       (location.hash.slice(1) || 'overview') === page &&
-      (['overview', 'deposits', 'withdrawals', 'support'].includes(page) ||
+      (['overview', 'deposits', 'withdrawals'].includes(page) ||
         previous !== data?.identity?.permissions.join())
     )
       render();
+    else setNavCount('support', chatUnread());
   } catch {}
 }, 10000);
+// Live chat updates every few seconds without redrawing the page, so a reply being typed is kept.
+setInterval(async () => {
+  if (!signedIn() || !data || document.hidden || !can('support')) return;
+  if (!chatState.list?.isConnected) return;
+  try {
+    if (chatState.userId !== null && chatState.box?.isConnected) {
+      const result = await call(
+        `/admin/chat?userId=${chatState.userId}&after=${chatState.lastId}`,
+      );
+      appendMessages(result.messages);
+    }
+    const { chats } = await call('/admin/chats');
+    if (!chatState.list?.isConnected) return;
+    data.chats = chats;
+    chatState.list.replaceChildren(...chatListItems());
+    setNavCount('support', chatUnread());
+  } catch {}
+}, 2500);
 
 async function restoreSession() {
   app.replaceChildren(

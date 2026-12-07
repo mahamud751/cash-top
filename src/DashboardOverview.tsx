@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import { CardGradient } from './Visuals';
+import { CardGradient, Icon, IncomeWave } from './Visuals';
 import { money, type Wallet, type Currency } from './Wallet';
 import { digits, t, useLanguage } from './i18n';
 
@@ -74,8 +74,7 @@ export function DashboardOverview({
     now.getMonth(),
     now.getDate() - 1,
   ).getTime();
-  let income = 0,
-    profit = 0,
+  let profit = 0,
     loss = 0,
     previousIncome = 0;
   const events = wallet.events;
@@ -91,7 +90,6 @@ export function DashboardOverview({
         ? entry.amount
         : 0;
     const earned = Math.max(0, effect);
-    income += earned;
     if (entry.time >= start) {
       profit += earned;
       loss += Math.max(0, -effect);
@@ -125,17 +123,22 @@ export function DashboardOverview({
             <Text style={d.light}>{t('home.income')}</Text>
             <Text style={d.code}>{currency}</Text>
           </View>
-          <Text numberOfLines={1} adjustsFontSizeToFit style={d.balance}>
-            {shown(income)}
-          </Text>
-          <Text numberOfLines={1} adjustsFontSizeToFit style={d.heroTag}>
-            {growth === null
-              ? shown(profit)
-              : (growth < 0 ? '↘ ' : '↗ +') +
-                digits(growth.toFixed(1)) +
-                '%'}{' '}
-            {t('home.today')}
-          </Text>
+          <View style={d.waveRow}>
+            <View style={d.waveText}>
+              <Text numberOfLines={1} adjustsFontSizeToFit style={d.balance}>
+                {shown(wallet.balance)}
+              </Text>
+              <Text numberOfLines={1} adjustsFontSizeToFit style={d.heroTag}>
+                {growth === null
+                  ? shown(profit)
+                  : (growth < 0 ? '↘ ' : '↗ +') +
+                    digits(growth.toFixed(1)) +
+                    '%'}{' '}
+                {t('home.today')}
+              </Text>
+            </View>
+            <IncomeWave />
+          </View>
         </Pressable>
         <Pressable
           style={d.identity}
@@ -154,7 +157,7 @@ export function DashboardOverview({
             {name}
           </Text>
           <Text style={d.id}>
-            {t('dash.referNo', { id: digits(wallet.userId ?? '—') })}
+            {t('dash.referNo', { id: digits(wallet.referCode || '—') })}
           </Text>
         </Pressable>
       </View>
@@ -175,6 +178,14 @@ export function DashboardOverview({
                 {deskName}
               </Text>
               <View style={d.pills}>
+                <View style={d.today}>
+                  <Text numberOfLines={1} style={d.todayText}>
+                    {t('home.period')}
+                  </Text>
+                  <View style={d.todayIcon}>
+                    <Icon name="clock" size={14} color={teal} />
+                  </View>
+                </View>
                 <Text numberOfLines={2} adjustsFontSizeToFit style={d.demo}>
                   {trader?.market} · {t('home.demo')}
                 </Text>
@@ -295,6 +306,8 @@ const d = StyleSheet.create({
     paddingVertical: 2,
     backgroundColor: '#466467',
   },
+  waveRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  waveText: { flex: 1, gap: 6 },
   balance: { fontSize: 28, fontWeight: '800', color: '#fff' },
   heroTag: {
     alignSelf: 'flex-start',
@@ -355,6 +368,27 @@ const d = StyleSheet.create({
   },
   details: { flex: 1, gap: 4 },
   traderName: { flex: 1, fontSize: 18, fontWeight: '700', color: navy },
+  today: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingLeft: 12,
+    paddingRight: 4,
+    paddingVertical: 4,
+    borderRadius: 18,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: '#e3ddd4',
+  },
+  todayText: { fontSize: 14, fontWeight: '700', color: navy },
+  todayIcon: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#e3f0ea',
+  },
   demo: {
     fontSize: 11,
     color: teal,
