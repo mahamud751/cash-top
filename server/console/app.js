@@ -2469,7 +2469,7 @@ const views = {
     const chartTitle = h('input', {
       value: s.chartTitle ?? '',
       maxlength: 40,
-      placeholder: 'Demo index',
+      placeholder: 'Our Performance',
     });
     const traderVisible = h('input', {
       type: 'checkbox',
@@ -2559,7 +2559,7 @@ const views = {
             h('h2', {}, 'General'),
             field('App name', name),
             field(
-              'Trading desk chart title (empty = "Demo index"; the "Simulated · not market data" badge always shows)',
+              'Trading desk chart title (default: "Our Performance"). The "Simulated" badge always appears.',
               chartTitle,
             ),
             field('Default currency', code),
