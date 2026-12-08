@@ -6,6 +6,10 @@ export const defaultSettings = {
   features: { deposit: true, withdraw: true, trade: true },
   instructions: { deposit: '', withdraw: '' },
   traderVisible: true,
+  // The "Win rate · trades" line on the trader card.
+  traderStatsVisible: true,
+  // Title of the trading desk chart; '' keeps the app's own title.
+  chartTitle: '',
   presets: {
     BDT: [50000, 100000, 200000, 300000],
     USDT: [5000000, 10000000, 20000000, 50000000],
@@ -57,6 +61,18 @@ export function validateSettings(settings, previous = defaultSettings) {
     typeof traderVisible === 'boolean',
     'Choose whether to show the trader card',
   );
+  // Settings saved before this switch existed show the line.
+  const traderStatsVisible =
+    settings?.traderStatsVisible ?? previous.traderStatsVisible ?? true;
+  requireValue(
+    typeof traderStatsVisible === 'boolean',
+    'Choose whether to show the win rate',
+  );
+  const chartTitle = settings?.chartTitle ?? previous.chartTitle ?? '';
+  requireValue(
+    typeof chartTitle === 'string' && chartTitle.length <= 40,
+    'Enter a chart title of up to 40 characters',
+  );
   return {
     name: name.trim(),
     currency,
@@ -68,6 +84,8 @@ export function validateSettings(settings, previous = defaultSettings) {
       withdraw: notes.withdraw.trim(),
     },
     traderVisible,
+    traderStatsVisible,
+    chartTitle: chartTitle.trim(),
     presets: Object.fromEntries(currencies.map(code => [code, presets[code]])),
   };
 }

@@ -14,6 +14,7 @@ const pages = {
   withdrawals: 'Withdrawals',
   trading: 'Trade rate',
   settings: 'App settings',
+  learn: 'Learn',
   support: 'Live chat',
   notifications: 'Notifications',
   audit: 'Audit log',
@@ -29,7 +30,7 @@ const sessionKey = 'cash.console.session';
 let consoleSession = '';
 const signedIn = () => !!consoleSession;
 // Pages that are covered by another permission.
-const pagePermission = { referrals: 'users' };
+const pagePermission = { referrals: 'users', learn: 'settings' };
 const can = page =>
   !!data &&
   (!data.identity ||
@@ -76,6 +77,8 @@ const iconPaths = {
   managers: 'M12 2l8 3v6c0 5-3.5 9-8 11-4.5-2-8-6-8-11V5z M9 12l2 2 4-4',
   logout: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9',
   lock: 'M5 11h14v10H5z M8 11V7a4 4 0 0 1 8 0v4',
+  learn:
+    'M2 4h7a3 3 0 0 1 3 3v14a2 2 0 0 0-2-2H2z M22 4h-7a3 3 0 0 0-3 3v14a2 2 0 0 1 2-2h8z',
   download: 'M12 3v12 M7 10l5 5 5-5 M4 21h16',
   plus: 'M12 5v14 M5 12h14',
   logo: 'M4 7h16v12H4z M4 7l11-4v4 M15 12h5v3h-5z',
@@ -294,7 +297,19 @@ async function call(route, body, key) {
     body: body && JSON.stringify(body),
     keepalive: route === '/admin/logout',
   });
-  const result = await res.json();
+  // A proxy in front of the server (such as nginx) may answer with an HTML
+  // page, for example "413 Request Entity Too Large"; never show that raw.
+  const text = await res.text();
+  let result;
+  try {
+    result = JSON.parse(text);
+  } catch {
+    throw Error(
+      res.status === 413
+        ? 'The file is too large for the server. Use a smaller photo.'
+        : `Server error (${res.status}). Try again.`,
+    );
+  }
   if (res.status === 401 && session && session === consoleSession)
     signOut(result.error);
   if (!res.ok) throw Error(result.error || 'Request failed');
@@ -871,13 +886,45 @@ function editManager(manager) {
   });
 }
 
-function imageData(file) {
-  if (file.size > 2 * 1024 * 1024) throw Error('Use a photo up to 2 MB');
+// Reads a photo as base64. Large photos are scaled down to at most 800 pixels
+// on the long side first, so uploads stay well under proxy limits (nginx
+// refuses bodies over 1 MB by default).
+const maxSide = 800;
+async function imageData(file) {
+  if (!/^image\/(jpeg|png|webp)$/.test(file.type))
+    throw Error('Use a JPEG, PNG or WebP photo');
+  if (file.size > 20 * 1024 * 1024) throw Error('Use a photo up to 20 MB');
+  let blob = file;
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw Error('Could not read the photo');
+  }
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  if (scale < 1 || file.size > 400 * 1024) {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    canvas
+      .getContext('2d')
+      .drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    // JPEG has no transparency, so PNG logos stay PNG unless WebP is available.
+    const encode = type =>
+      new Promise(resolve => canvas.toBlob(resolve, type, 0.9));
+    const keepsAlpha = file.type !== 'image/jpeg';
+    let out = await encode(keepsAlpha ? 'image/webp' : 'image/jpeg');
+    if (!out || (keepsAlpha && out.type !== 'image/webp'))
+      out = await encode('image/png');
+    if (out && out.size < file.size) blob = out;
+  }
+  bitmap.close();
+  if (blob.size > 2 * 1024 * 1024) throw Error('Use a photo up to 2 MB');
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result).split(',')[1]);
     reader.onerror = () => reject(Error('Could not read the photo'));
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(blob);
   });
 }
 
@@ -986,7 +1033,8 @@ function paymentPageSettings(kind) {
         step: 0.01,
         required: true,
         value: String((page.commission ?? 0) / 100),
-        oninput: e => (page.commission = Math.round(Number(e.target.value) * 100)),
+        oninput: e =>
+          (page.commission = Math.round(Number(e.target.value) * 100)),
       })
     : null;
   const card = h('div', { class: 'card deposit-editor' });
@@ -1063,7 +1111,11 @@ function paymentPageSettings(kind) {
         'div',
         { class: 'method-row' },
         h('span', { class: 'muted method-no' }, String(i + 1)),
-        logoPicker(method.logo, method.name || 'Logo', url => (method.logo = url)),
+        logoPicker(
+          method.logo,
+          method.name || 'Logo',
+          url => (method.logo = url),
+        ),
         h('input', {
           value: method.name,
           maxlength: 40,
@@ -1173,14 +1225,20 @@ function paymentPageSettings(kind) {
         h('h3', {}, 'Binance box'),
         field('Title', text('binanceTitle', 60)),
         field(
-          withdraw ? 'How users get money by Binance' : 'How to send money by Binance',
+          withdraw
+            ? 'How users get money by Binance'
+            : 'How to send money by Binance',
           text('binanceText', 2000, 5),
         ),
         h(
           'div',
           { class: 'field' },
           'Binance logo (shown on the right of the box)',
-          logoPicker(page.binanceLogo, 'Binance', url => (page.binanceLogo = url)),
+          logoPicker(
+            page.binanceLogo,
+            'Binance',
+            url => (page.binanceLogo = url),
+          ),
         ),
         error,
         save,
@@ -1189,6 +1247,350 @@ function paymentPageSettings(kind) {
   };
   draw();
   return card;
+}
+
+// The app's sign-in page: the logo in the round badge, the line under it and
+// the "Forgot password?" message, per language. Empty texts use the app's own.
+function loginPageSettings() {
+  const page = structuredClone(data.loginPage);
+  const card = h('div', { class: 'card deposit-editor' });
+  const error = h('div', { class: 'error', role: 'alert' });
+  const languages = [
+    ['en', 'English'],
+    ['bn', 'বাংলা (Bangla)'],
+    ['hi', 'हिन्दी (Hindi)'],
+  ];
+  const defaults = {
+    en: {
+      welcome: 'Sign in to your account',
+      recoverTitle: 'Password recovery',
+      recoverBody:
+        'Contact the account admin with your mobile number. They can verify who you are and reset your password.',
+    },
+  };
+  let busy = false;
+  let uploading = '';
+  const text = (lang, key, max, rows) =>
+    h(rows ? 'textarea' : 'input', {
+      value: page.texts[lang][key],
+      maxlength: max,
+      rows,
+      placeholder: defaults[lang]?.[key] ?? 'Leave empty to use the app text',
+      oninput: e => (page.texts[lang][key] = e.target.value),
+    });
+  // A logo preview with Upload and Remove buttons. id names the logo while it
+  // uploads; set() stores the new address ('' brings back the app's icon).
+  const logoPicker = (id, url, empty, round, set) => {
+    const file = h('input', {
+      type: 'file',
+      accept: 'image/jpeg,image/png,image/webp',
+      hidden: true,
+      onchange: async () => {
+        const chosen = file.files[0];
+        if (!chosen) return;
+        error.textContent = '';
+        uploading = id;
+        draw();
+        try {
+          const { url: next } = await call('/admin/login-page/upload', {
+            image: await imageData(chosen),
+          });
+          set(next);
+          toast('Logo uploaded. Save the login page to show it in the app.');
+        } catch (err) {
+          error.textContent = err.message;
+        }
+        uploading = '';
+        draw();
+      },
+    });
+    const style = round ? 'login-logo' : 'deposit-logo';
+    return h(
+      'div',
+      { class: 'logo-picker' },
+      url
+        ? h('img', { class: style, src: url, alt: id })
+        : h('span', { class: `${style} empty` }, empty),
+      file,
+      h(
+        'button',
+        {
+          type: 'button',
+          disabled: !!uploading,
+          onclick: () => file.click(),
+        },
+        uploading === id ? 'Uploading…' : url ? 'Change logo' : 'Upload logo',
+      ),
+      url &&
+        h(
+          'button',
+          {
+            type: 'button',
+            onclick: () => {
+              set('');
+              draw();
+            },
+          },
+          'Use default icon',
+        ),
+    );
+  };
+  const draw = () => {
+    const save = h(
+      'button',
+      { class: 'primary', disabled: busy || !!uploading },
+      busy ? 'Saving…' : 'Save login page',
+    );
+    card.replaceChildren(
+      h('h2', {}, 'Login page'),
+      h(
+        'p',
+        { class: 'muted small' },
+        'The logo and texts on the app sign-in page. Leave a text empty to use the built-in text for that language. Changes show in the app after Save (reopen the sign-in page).',
+      ),
+      h(
+        'form',
+        {
+          onsubmit: async event => {
+            event.preventDefault();
+            busy = true;
+            error.textContent = '';
+            draw();
+            try {
+              await call('/admin/login-page', { page });
+              await reload();
+              toast('Login page saved');
+              render();
+            } catch (err) {
+              busy = false;
+              draw();
+              error.textContent = err.message;
+            }
+          },
+        },
+        h(
+          'div',
+          { class: 'field' },
+          'Logo (shown in the round badge; a square JPEG, PNG or WebP up to 2 MB)',
+          logoPicker(
+            'Logo',
+            page.logo,
+            'Default',
+            true,
+            url => (page.logo = url),
+          ),
+        ),
+        h('h3', {}, '"Or sign in with" button logos'),
+        Object.keys(page.socialLogos).map(name =>
+          h(
+            'div',
+            { class: 'field' },
+            name,
+            logoPicker(
+              name,
+              page.socialLogos[name],
+              name.slice(0, 2),
+              false,
+              url => (page.socialLogos[name] = url),
+            ),
+          ),
+        ),
+        languages.map(([lang, label]) => [
+          h('h3', {}, label),
+          field('Text under the logo', text(lang, 'welcome', 60)),
+          field('"Forgot password?" title', text(lang, 'recoverTitle', 60)),
+          field(
+            '"Forgot password?" message',
+            text(lang, 'recoverBody', 500, 3),
+          ),
+        ]),
+        error,
+        save,
+      ),
+    );
+  };
+  draw();
+  return card;
+}
+
+// The LEARN section: five cards, each with a picture, title, short
+// description and the text of the page it opens. Cards without a title are
+// hidden in the app.
+function learnSettings() {
+  const learn = structuredClone(data.learn);
+  const form = h('div');
+  const error = h('div', { class: 'error', role: 'alert' });
+  let busy = false;
+  let uploading = -1;
+  const input = (card, key, max, rows, placeholder) =>
+    h(rows ? 'textarea' : 'input', {
+      value: card[key],
+      maxlength: max,
+      rows,
+      placeholder,
+      oninput: e => (card[key] = e.target.value),
+    });
+  const picture = (card, i) => {
+    const file = h('input', {
+      type: 'file',
+      accept: 'image/jpeg,image/png,image/webp',
+      hidden: true,
+      onchange: async () => {
+        const chosen = file.files[0];
+        if (!chosen) return;
+        error.textContent = '';
+        uploading = i;
+        draw();
+        try {
+          const { url } = await call('/admin/learn/upload', {
+            image: await imageData(chosen),
+          });
+          card.image = url;
+          toast('Picture uploaded. Save to show it in the app.');
+        } catch (err) {
+          error.textContent = `Card ${i + 1}: ${err.message}`;
+        }
+        uploading = -1;
+        draw();
+      },
+    });
+    return h(
+      'div',
+      { class: 'learn-picture' },
+      card.image
+        ? h('img', { src: card.image, alt: `Card ${i + 1} picture` })
+        : h('span', { class: 'learn-picture-empty' }, 'No picture'),
+      file,
+      h(
+        'div',
+        { class: 'row' },
+        h(
+          'button',
+          {
+            type: 'button',
+            disabled: uploading !== -1,
+            onclick: () => file.click(),
+          },
+          uploading === i
+            ? 'Uploading…'
+            : card.image
+            ? 'Change picture'
+            : 'Upload picture',
+        ),
+        card.image &&
+          h(
+            'button',
+            {
+              type: 'button',
+              onclick: () => {
+                card.image = '';
+                draw();
+              },
+            },
+            'Remove',
+          ),
+      ),
+    );
+  };
+  const draw = () => {
+    const cards = learn.cards.map((card, i) =>
+      h(
+        'div',
+        { class: 'card learn-card' },
+        h(
+          'div',
+          { class: 'learn-card-head' },
+          h('h2', {}, `Card ${i + 1}`),
+          h(
+            'span',
+            { class: 'muted small' },
+            card.title.trim() ? 'Shown in the app' : 'Hidden (no title)',
+          ),
+          (card.title || card.summary || card.body || card.image) &&
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'danger',
+                onclick: () => {
+                  if (!confirm(`Clear card ${i + 1}? Save to apply.`)) return;
+                  learn.cards[i] = {
+                    title: '',
+                    summary: '',
+                    body: '',
+                    image: '',
+                  };
+                  draw();
+                },
+              },
+              'Clear card',
+            ),
+        ),
+        h(
+          'div',
+          { class: 'learn-card-body' },
+          picture(card, i),
+          h(
+            'div',
+            { class: 'learn-fields' },
+            field('Title', input(card, 'title', 80)),
+            field(
+              'Short description (shown on the card)',
+              input(card, 'summary', 200, 2),
+            ),
+          ),
+        ),
+        field(
+          'Page text (shown when the user taps the card; Enter starts a new line)',
+          input(card, 'body', 5000, 8),
+        ),
+      ),
+    );
+    form.replaceChildren(
+      h(
+        'form',
+        {
+          onsubmit: async event => {
+            event.preventDefault();
+            busy = true;
+            error.textContent = '';
+            draw();
+            try {
+              await call('/admin/learn', { learn });
+              await reload();
+              toast('Learn section saved');
+              render();
+            } catch (err) {
+              busy = false;
+              draw();
+              error.textContent = err.message;
+            }
+          },
+        },
+        h(
+          'div',
+          { class: 'card' },
+          field(
+            'Section name (shown above the cards)',
+            input(learn, 'heading', 40),
+          ),
+        ),
+        cards,
+        h(
+          'div',
+          { class: 'learn-save' },
+          error,
+          h(
+            'button',
+            { class: 'primary', disabled: busy || uploading !== -1 },
+            busy ? 'Saving…' : 'Save Learn section',
+          ),
+        ),
+      ),
+    );
+  };
+  draw();
+  return form;
 }
 
 // Live chat: the open conversation, kept so polling can add new messages in place.
@@ -1230,43 +1632,65 @@ function chatListItems() {
           h('b', {}, chatName(chat)),
           h('span', { class: 'muted small' }, when(chat.time)),
         ),
-        h(
-          'div',
-          { class: 'muted small chat-preview' },
-          (chat.lastSender === 'support' ? 'You: ' : '') + chat.last,
-        ),
+        chat.ended
+          ? h(
+              'div',
+              { class: 'muted small chat-preview' },
+              h('span', { class: 'chat-ended-tag' }, 'Chat ended'),
+            )
+          : h(
+              'div',
+              { class: 'muted small chat-preview' },
+              (chat.lastSender === 'support' ? 'You: ' : '') + chat.last,
+            ),
       ),
       chat.unread ? h('span', { class: 'count' }, chat.unread) : null,
     ),
   );
 }
 const bubble = message =>
-  h(
-    'div',
-    { class: 'bubble ' + (message.sender === 'user' ? 'theirs' : 'mine') },
-    message.author === 'Auto reply' &&
-      h('div', { class: 'bubble-tag' }, 'Auto reply'),
-    message.fileType === 'image' &&
-      h(
-        'a',
-        { href: message.file, target: '_blank', rel: 'noopener' },
-        h('img', { class: 'bubble-photo', src: message.file, alt: 'Photo' }),
-      ),
-    message.fileType === 'pdf' &&
-      h(
-        'a',
-        {
-          class: 'bubble-file',
-          href: message.file,
-          target: '_blank',
-          rel: 'noopener',
-        },
-        icon('audit'),
-        message.fileName || 'Document.pdf',
-      ),
-    message.text && h('div', { class: 'bubble-text' }, message.text),
-    h('div', { class: 'bubble-time' }, when(message.time)),
-  );
+  message.ended
+    ? h(
+        'div',
+        { class: 'chat-ended' },
+        h(
+          'span',
+          {},
+          `Chat ended${message.author ? ' by ' + message.author : ''} · ${when(
+            message.time,
+          )}`,
+        ),
+      )
+    : h(
+        'div',
+        { class: 'bubble ' + (message.sender === 'user' ? 'theirs' : 'mine') },
+        message.author === 'Auto reply' &&
+          h('div', { class: 'bubble-tag' }, 'Auto reply'),
+        message.fileType === 'image' &&
+          h(
+            'a',
+            { href: message.file, target: '_blank', rel: 'noopener' },
+            h('img', {
+              class: 'bubble-photo',
+              src: message.file,
+              alt: 'Photo',
+            }),
+          ),
+        message.fileType === 'pdf' &&
+          h(
+            'a',
+            {
+              class: 'bubble-file',
+              href: message.file,
+              target: '_blank',
+              rel: 'noopener',
+            },
+            icon('audit'),
+            message.fileName || 'Document.pdf',
+          ),
+        message.text && h('div', { class: 'bubble-text' }, message.text),
+        h('div', { class: 'bubble-time' }, when(message.time)),
+      );
 const chatEmojis =
   '😀 😁 😂 🤣 😊 😍 🥰 😘 😎 🤔 😅 😢 😭 😡 😱 🙄 😴 🤗 🙏 👍 👎 👌 ✌️ 👏 🙌 💪 🤝 👋 ❤️ 💔 🔥 ⭐ 🎉 ✅ ❌ ⚠️ 💰 💵 📈 📉'.split(
     ' ',
@@ -1432,6 +1856,25 @@ async function chatPane(userId) {
     chatState.box.scrollTop = chatState.box.scrollHeight;
     input.focus();
   });
+  const endButton = h(
+    'button',
+    {
+      type: 'button',
+      class: 'danger chat-end',
+      title: 'End this chat',
+      onclick: () =>
+        ask({
+          title: 'End this chat?',
+          text: `${chatName(
+            chat ?? { userId },
+          )} sees "Chat ended" in the app. If they write again, a new chat starts and the welcome auto reply goes out again.`,
+          action: 'End chat',
+          danger: true,
+          submit: () => call('/admin/chat', { userId, end: true }),
+        }),
+    },
+    'End chat',
+  );
   return h(
     'div',
     { class: 'chat-pane' },
@@ -1441,7 +1884,7 @@ async function chatPane(userId) {
       avatar(chatName(chat ?? { userId })),
       h(
         'div',
-        {},
+        { class: 'chat-head-who' },
         h('b', {}, chatName(chat ?? { userId })),
         h(
           'div',
@@ -1450,6 +1893,9 @@ async function chatPane(userId) {
             `User #${userId}`,
         ),
       ),
+      result.messages.length > 0 &&
+        !result.messages[result.messages.length - 1].ended &&
+        endButton,
     ),
     chatState.box,
     emojiPanel,
@@ -1842,6 +2288,15 @@ const views = {
       h('div', { class: 'card chat' }, chatState.list, pane),
     ];
   },
+  learn: () => [
+    head('Learn'),
+    h(
+      'p',
+      { class: 'muted' },
+      'The LEARN section on the app dashboard: five cards with a picture, a title and a short description. Tapping a card opens a page with the picture, the title and the page text.',
+    ),
+    learnSettings(),
+  ],
   notifications() {
     return [
       head(
@@ -2011,9 +2466,18 @@ const views = {
   settings() {
     const s = data.settings;
     const name = h('input', { value: s.name, maxlength: 40 });
+    const chartTitle = h('input', {
+      value: s.chartTitle ?? '',
+      maxlength: 40,
+      placeholder: 'Demo index',
+    });
     const traderVisible = h('input', {
       type: 'checkbox',
       checked: s.traderVisible,
+    });
+    const traderStatsVisible = h('input', {
+      type: 'checkbox',
+      checked: s.traderStatsVisible !== false,
     });
     const depositNote = h('textarea', {
       rows: 4,
@@ -2061,6 +2525,8 @@ const views = {
                   name: name.value,
                   currency: code.value,
                   traderVisible: traderVisible.checked,
+                  traderStatsVisible: traderStatsVisible.checked,
+                  chartTitle: chartTitle.value,
                   instructions: {
                     deposit: depositNote.value,
                     withdraw: withdrawalNote.value,
@@ -2092,6 +2558,10 @@ const views = {
             { class: 'form' },
             h('h2', {}, 'General'),
             field('App name', name),
+            field(
+              'Trading desk chart title (empty = "Demo index"; the "Simulated · not market data" badge always shows)',
+              chartTitle,
+            ),
             field('Default currency', code),
             Object.entries(toggles).map(([f, t]) =>
               h(
@@ -2126,11 +2596,18 @@ const views = {
           traderVisible,
           ' Show trader card on dashboard',
         ),
+        h(
+          'label',
+          { class: 'check' },
+          traderStatsVisible,
+          ' Show "Win rate · trades" on the trader card',
+        ),
         error,
         h('button', { class: 'primary' }, 'Save settings'),
       ),
       paymentPageSettings('deposit'),
       paymentPageSettings('withdraw'),
+      data.loginPage && loginPageSettings(),
       traderSettings(),
     ];
   },

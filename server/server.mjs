@@ -32,6 +32,12 @@ import {
   logoOwner,
   validatePage,
 } from './deposit-page.mjs';
+import {
+  createLoginPage,
+  loginLogoOwner,
+  validateLoginPage,
+} from './login-page.mjs';
+import { createLearn, learnOwner, validateLearn } from './learn.mjs';
 
 const db = new DatabaseSync(process.env.CASH_DB || 'server/cash.sqlite');
 const pin = process.env.CASH_ADMIN_PIN || randomBytes(6).toString('hex');
@@ -110,6 +116,8 @@ const support = createSupport(db);
 const chat = createChat(db);
 const notices = createNotices(db);
 const paymentPages = createPaymentPages(db);
+const loginPage = createLoginPage(db);
+const learn = createLearn(db);
 const rateDay = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Dhaka',
   year: 'numeric',
@@ -364,6 +372,7 @@ function state(currency, user) {
     settings: readSettings(),
     depositPage: paymentPages.read('deposit'),
     withdrawPage: paymentPages.read('withdraw'),
+    learn: learn.shown(),
     rate: db.prepare('SELECT rate FROM config WHERE id=1').get().rate,
     rateChangedToday: rateChangedToday(),
   };
@@ -446,6 +455,8 @@ function overview(actor) {
     settings: can('settings') || can('trading') ? readSettings() : undefined,
     depositPage: can('settings') ? paymentPages.read('deposit') : undefined,
     withdrawPage: can('settings') ? paymentPages.read('withdraw') : undefined,
+    loginPage: can('settings') ? loginPage.read() : undefined,
+    learn: can('settings') ? learn.read() : undefined,
     trader: can('settings')
       ? Object.fromEntries(currencies.map(code => [code, readDesk.get(code)]))
       : undefined,
@@ -710,6 +721,10 @@ const server = http.createServer(async (req, res) => {
       (route === '/profile/upload' && sessionUser) ||
       (route === '/admin/trader/upload' && admin) ||
       (route === '/admin/deposit-page/upload' && admin) ||
+      (route === '/admin/login-page/upload' && admin) ||
+      (route === '/admin/learn/upload' && admin) ||
+      // Five pages of text, which may be in Bangla (3 bytes a letter).
+      (route === '/admin/learn' && admin) ||
       (route === '/chat' && sessionUser) ||
       (route === '/admin/chat' && admin)
         ? 3 * 1024 * 1024
@@ -727,6 +742,9 @@ const server = http.createServer(async (req, res) => {
     if (route.startsWith('/auth/')) {
       requireValue(req.method === 'POST', 'Unknown request');
       if (route === '/auth/logout') return respond(res, 200, auth.logout(req));
+      // The sign-in page reads its logo and texts before anyone signs in.
+      if (route === '/auth/login-page')
+        return respond(res, 200, loginPage.read());
       requireValue(
         [
           '/auth/login',
@@ -809,8 +827,16 @@ const server = http.createServer(async (req, res) => {
       const id = targetUser(
         Number(data.userId ?? url.searchParams.get('userId')),
       ).id;
-      if (req.method === 'POST')
-        chat.reply(id, data, actor?.email ?? 'Administrator');
+      const author = actor?.email ?? 'Administrator';
+      if (req.method === 'POST' && data.end === true) {
+        if (chat.end(id, author))
+          addAudit.run(
+            Date.now(),
+            'Chat ended',
+            'BDT',
+            `User #${id} · by ${author}`,
+          );
+      } else if (req.method === 'POST') chat.reply(id, data, author);
       const since = Number(data.after ?? url.searchParams.get('after') ?? 0);
       return respond(res, 200, chat.forSupport(id, since));
     }
@@ -919,6 +945,59 @@ const server = http.createServer(async (req, res) => {
         actor?.email ?? '',
       );
       return respond(res, 200, { [`${kind}Page`]: paymentPages.read(kind) });
+    }
+    if (route === '/admin/learn/upload') {
+      // Stores a picture; the console puts its address in a card before saving.
+      let url = '';
+      storeImage(learnOwner, data.image, link => (url = link), true);
+      return respond(res, 200, { url });
+    }
+    if (route === '/admin/learn') {
+      learn.write(validateLearn(data.learn, image => photoUrl(image, '')));
+      // Drop uploaded pictures no card uses any more.
+      const used = learn
+        .images()
+        .map(url => uploadPath.exec(url)?.[1])
+        .filter(Boolean);
+      db.prepare(
+        `DELETE FROM uploads WHERE user_id=? AND id NOT IN (${used
+          .map(() => '?')
+          .join(',')})`,
+      ).run(learnOwner, ...used);
+      addAudit.run(
+        Date.now(),
+        'Learn section updated',
+        currency,
+        actor?.email ?? '',
+      );
+      return respond(res, 200, { learn: learn.read() });
+    }
+    if (route === '/admin/login-page/upload') {
+      // Stores a logo; the console puts its address in the page before saving.
+      let url = '';
+      storeImage(loginLogoOwner, data.image, link => (url = link), true);
+      return respond(res, 200, { url });
+    }
+    if (route === '/admin/login-page') {
+      const page = validateLoginPage(data.page, logo => photoUrl(logo, ''));
+      loginPage.write(page);
+      // Drop uploaded logos the login page no longer uses.
+      const used = loginPage
+        .logos()
+        .map(url => uploadPath.exec(url)?.[1])
+        .filter(Boolean);
+      db.prepare(
+        `DELETE FROM uploads WHERE user_id=? AND id NOT IN (${used
+          .map(() => '?')
+          .join(',')})`,
+      ).run(loginLogoOwner, ...used);
+      addAudit.run(
+        Date.now(),
+        'Login page updated',
+        currency,
+        actor?.email ?? '',
+      );
+      return respond(res, 200, { loginPage: loginPage.read() });
     }
     if (route === '/admin/trader/upload') {
       const fields =

@@ -505,7 +505,7 @@ function Performance({
     </View>
   );
 }
-function SimulatedMarket({ rate }: { rate: number }) {
+function SimulatedMarket({ rate, title }: { rate: number; title?: string }) {
   const [step, setStep] = useState<number>(timeframes[0].step);
   const [now, setNow] = useState(Date.now);
   const [width, setWidth] = useState(0);
@@ -546,7 +546,7 @@ function SimulatedMarket({ rate }: { rate: number }) {
   return (
     <View style={s.card}>
       <View style={s.between}>
-        <Text style={s.bold}>{t('market.title')}</Text>
+        <Text style={s.bold}>{title?.trim() || t('market.title')}</Text>
         <View style={s.segment}>
           {timeframes.map(frame => (
             <Pressable
@@ -1153,6 +1153,15 @@ function AdminSettings({
           value={current.traderVisible !== false}
           disabled={busy}
           onValueChange={traderVisible => update({ traderVisible })}
+        />
+      </View>
+      <View style={s.between}>
+        <Text style={s.bold}>{t('admin.traderStatsVisible')}</Text>
+        <Switch
+          accessibilityLabel={t('admin.traderStatsVisible')}
+          value={current.traderStatsVisible !== false}
+          disabled={busy}
+          onValueChange={traderStatsVisible => update({ traderStatsVisible })}
         />
       </View>
       <Text style={s.bold}>{t('admin.presets')}</Text>
@@ -1892,7 +1901,10 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
             )}
             {tab === 'Trade' && (
               <>
-                <SimulatedMarket rate={wallet.rate} />
+                <SimulatedMarket
+                  rate={wallet.rate}
+                  title={wallet.settings?.chartTitle}
+                />
                 <Performance wallet={wallet} currency={currency} tradesOnly />
               </>
             )}
@@ -2281,9 +2293,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
         onSubmit={submitWithdraw}
       />
       <Modal
-        visible={
-          action === 'trade' && actionCurrency.current === currency
-        }
+        visible={action === 'trade' && actionCurrency.current === currency}
         transparent
         animationType="slide"
         onRequestClose={() => {

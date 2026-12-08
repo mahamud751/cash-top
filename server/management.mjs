@@ -74,6 +74,10 @@ const routePermissions = {
   '/admin/trader/upload': 'settings',
   '/admin/deposit-page': 'settings',
   '/admin/deposit-page/upload': 'settings',
+  '/admin/login-page': 'settings',
+  '/admin/login-page/upload': 'settings',
+  '/admin/learn': 'settings',
+  '/admin/learn/upload': 'settings',
   '/admin/support': 'support',
   '/admin/chats': 'support',
   '/admin/chat': 'support',
@@ -437,11 +441,15 @@ export function createChat(db) {
     file: "TEXT NOT NULL DEFAULT ''",
     file_name: "TEXT NOT NULL DEFAULT ''",
     file_type: "TEXT NOT NULL DEFAULT ''",
+    // 1 marks the note support adds when it ends a chat.
+    ended: 'INTEGER NOT NULL DEFAULT 0',
   }))
     if (!columns.includes(name))
       db.exec(`ALTER TABLE chat_messages ADD COLUMN ${name} ${definition}`);
   const fields =
-    'id,sender,text,time,file,file_name AS fileName,file_type AS fileType';
+    'id,sender,text,time,file,file_name AS fileName,file_type AS fileType,ended';
+  // Older apps show the text; newer ones show their own translation.
+  const endedText = 'Chat ended by support.';
   const insertFile = db.prepare('INSERT INTO chat_files VALUES(?,?,?,?,?)');
   const readFile = db.prepare('SELECT type, data FROM chat_files WHERE id=?');
   // Checks an attachment and stores it; returns its served path, name and kind.
@@ -493,7 +501,7 @@ export function createChat(db) {
       COALESCE(u.email,'') AS email, COALESCE(u.phone,'') AS phone,
       CASE WHEN m.text='' AND m.file_type='pdf' THEN '📄 ' || m.file_name
         WHEN m.text='' AND m.file<>'' THEN '📷 Photo' ELSE m.text END AS last,
-      m.sender AS lastSender, m.time,
+      m.sender AS lastSender, m.time, m.ended,
       (SELECT COUNT(*) FROM chat_messages x
         WHERE x.user_id=m.user_id AND x.sender='user' AND x.seen=0) AS unread
     FROM chat_messages m LEFT JOIN users u ON u.id=m.user_id
@@ -529,7 +537,14 @@ export function createChat(db) {
     ...JSON.parse(readAuto.get().data),
   });
   const previousMessage = db.prepare(
-    'SELECT time FROM chat_messages WHERE user_id=? AND id<? ORDER BY id DESC LIMIT 1',
+    'SELECT time, ended FROM chat_messages WHERE user_id=? AND id<? ORDER BY id DESC LIMIT 1',
+  );
+  const lastMessage = db.prepare(
+    'SELECT ended FROM chat_messages WHERE user_id=? ORDER BY id DESC LIMIT 1',
+  );
+  const insertEnd = db.prepare(
+    `INSERT INTO chat_messages(user_id,sender,text,time,author,seen,ended)
+     VALUES(?,'support',?,?,?,0,1)`,
   );
   function autoReply(userId, messageId, text) {
     const auto = autoSettings();
@@ -537,7 +552,11 @@ export function createChat(db) {
     const now = Date.now();
     const before = previousMessage.get(userId, messageId);
     const replies = [];
-    if (auto.welcome && (!before || now - before.time >= welcomeGap))
+    // A chat support ended starts over, so it gets the welcome again.
+    if (
+      auto.welcome &&
+      (!before || before.ended || now - before.time >= welcomeGap)
+    )
       replies.push(auto.welcome);
     const lower = text.toLowerCase();
     const rule = parseRules(auto.rules).find(r =>
@@ -630,6 +649,17 @@ export function createChat(db) {
       saveAuto.run(JSON.stringify({ enabled: data.enabled, welcome, rules }));
     },
     reply: (userId, data, author) => add(userId, 'support', data, author),
+    // Ends the chat: adds an "ended" note, marks the user's messages read.
+    // The user can still write; that starts a new chat. Returns false when
+    // the chat was already ended or has no messages.
+    end(userId, author) {
+      const last = lastMessage.get(userId);
+      requireValue(last, 'This chat has no messages');
+      if (last.ended) return false;
+      markSeen.run(userId, 'user');
+      insertEnd.run(userId, endedText, Date.now(), author);
+      return true;
+    },
   };
 }
 

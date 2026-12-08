@@ -159,6 +159,16 @@ function ReferrerAvatar({ uri, name }: { uri: string; name: string }) {
     </View>
   );
 }
+// The logo and texts the admin sets for this page in the console.
+type LoginText = 'welcome' | 'recoverTitle' | 'recoverBody';
+type LoginPage = {
+  logo: string;
+  socialLogos?: Partial<Record<string, string>>;
+  texts: Partial<Record<string, Partial<Record<LoginText, string>>>>;
+};
+// Kept for the next time the page opens, such as after signing out.
+let savedLoginPage: LoginPage | null = null;
+
 export function SignIn({
   notice,
   request,
@@ -171,7 +181,34 @@ export function SignIn({
   mediaUrl: (path: string) => string;
   onSignIn: (session: Session, remember: boolean) => void;
 }) {
-  useLanguage();
+  const { language } = useLanguage();
+  const [loginPage, setLoginPage] = useState(savedLoginPage);
+  const [logoFailed, setLogoFailed] = useState(false);
+  useEffect(() => {
+    let current = true;
+    request<LoginPage>('/auth/login-page', {})
+      .then(page => {
+        savedLoginPage = page;
+        if (current) {
+          setLoginPage(page);
+          setLogoFailed(false);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      current = false;
+    };
+  }, [request]);
+  // The admin's text for this language, or the app's own when there is none.
+  const pageText = (key: LoginText) =>
+    loginPage?.texts?.[language]?.[key]?.trim() || t(`signin.${key}`);
+  const logo = loginPage?.logo && !logoFailed ? mediaUrl(loginPage.logo) : '';
+  // Uploaded logos for the "Or sign in with" buttons that failed to load.
+  const [failedSocial, setFailedSocial] = useState<string[]>([]);
+  const socialLogo = (provider: string) => {
+    const path = loginPage?.socialLogos?.[provider];
+    return path && !failedSocial.includes(path) ? mediaUrl(path) : '';
+  };
   const [signup, setSignup] = useState(false);
   const [name, setName] = useState(''),
     [id, setId] = useState(''),
@@ -310,9 +347,18 @@ export function SignIn({
             <View style={s.hero}>
               <CardGradient from="#115c6d" to="#163859" />
               <View style={s.medallion}>
-                <Icon name="trend" size={30} color="#f1bc56" />
+                {logo ? (
+                  <Image
+                    source={{ uri: logo }}
+                    style={s.medallionLogo}
+                    accessibilityIgnoresInvertColors
+                    onError={() => setLogoFailed(true)}
+                  />
+                ) : (
+                  <Icon name="trend" size={30} color="#f1bc56" />
+                )}
               </View>
-              <Text style={s.heroSub}>{t('signin.welcome')}</Text>
+              <Text style={s.heroSub}>{pageText('welcome')}</Text>
             </View>
           )}
           <View style={[s.card, signup ? s.signupCard : s.loginCard]}>
@@ -467,8 +513,8 @@ export function SignIn({
                   accessibilityRole="button"
                   onPress={() =>
                     Alert.alert(
-                      t('signin.recoverTitle'),
-                      t('signin.recoverBody'),
+                      pageText('recoverTitle'),
+                      pageText('recoverBody'),
                     )
                   }
                 >
@@ -518,7 +564,19 @@ export function SignIn({
                         Alert.alert(provider, t('signin.unavailableBody'))
                       }
                     >
-                      <ProviderIcon provider={provider} />
+                      {socialLogo(provider) ? (
+                        <Image
+                          source={{ uri: socialLogo(provider) }}
+                          style={s.socialLogo}
+                          accessibilityIgnoresInvertColors
+                          onError={() => {
+                            const path = loginPage?.socialLogos?.[provider];
+                            if (path) setFailedSocial(list => [...list, path]);
+                          }}
+                        />
+                      ) : (
+                        <ProviderIcon provider={provider} />
+                      )}
                       <Text style={s.socialName}>{provider}</Text>
                     </Pressable>
                   ))}
@@ -590,6 +648,8 @@ const s = S.create({
     justifyContent: 'center',
     marginBottom: 6,
   },
+  medallionLogo: { width: 58, height: 58, borderRadius: 29 },
+  socialLogo: { width: 22, height: 22, resizeMode: 'contain' },
   heroSub: { fontSize: 13, color: '#e1ecf3' },
   card: {
     borderColor: '#d8c79e',

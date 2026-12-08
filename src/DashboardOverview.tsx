@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CardGradient, Icon, IncomeWave } from './Visuals';
+import { LearnSection } from './Learn';
 import { money, type Wallet, type Currency } from './Wallet';
 import { digits, t, useLanguage } from './i18n';
 
@@ -167,44 +168,70 @@ export function DashboardOverview({
           accessibilityRole="button"
           style={d.trader}
         >
-          <Avatar
-            key={trader?.photo}
-            uri={photoUri(trader?.photo)}
-            name={deskName}
-          />
-          <View style={d.details}>
-            <View style={d.line}>
-              <Text adjustsFontSizeToFit numberOfLines={2} style={d.traderName}>
+          {/* Photo with name and title on top; badges wrap onto their own
+              row below, so long names and large system fonts never overlap. */}
+          <View style={d.traderTop}>
+            <Avatar
+              key={trader?.photo}
+              uri={photoUri(trader?.photo)}
+              name={deskName}
+            />
+            <View style={d.details}>
+              <Text
+                numberOfLines={2}
+                maxFontSizeMultiplier={1.3}
+                style={d.traderName}
+              >
                 {deskName}
               </Text>
-              <View style={d.pills}>
-                <View style={d.today}>
-                  <Text numberOfLines={1} style={d.todayText}>
-                    {t('home.period')}
-                  </Text>
-                  <View style={d.todayIcon}>
-                    <Icon name="clock" size={14} color={teal} />
-                  </View>
-                </View>
-                <Text numberOfLines={2} adjustsFontSizeToFit style={d.demo}>
-                  {trader?.market} · {t('home.demo')}
-                </Text>
-                {wallet.settings?.features.trade === false ? (
-                  <Text style={[d.status, d.statusOff]}>
-                    {t('home.tradingOff')}
-                  </Text>
-                ) : (
-                  <View style={d.status}>
-                    <View style={d.liveDot} />
-                    <Text style={d.statusText}>{t('home.tradingLive')}</Text>
-                  </View>
-                )}
+              <Text
+                numberOfLines={2}
+                maxFontSizeMultiplier={1.3}
+                style={d.caption}
+              >
+                {trader?.title || t('home.simulated')}
+              </Text>
+            </View>
+          </View>
+          <View style={d.pills}>
+            <View style={d.today}>
+              <Text
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.3}
+                style={d.todayText}
+              >
+                {t('home.period')}
+              </Text>
+              <View style={d.todayIcon}>
+                <Icon name="clock" size={13} color={teal} />
               </View>
             </View>
-            <Text style={d.caption}>
-              {trader?.title || t('home.simulated')}
+            <Text numberOfLines={1} maxFontSizeMultiplier={1.3} style={d.demo}>
+              {trader?.market} · {t('home.demo')}
             </Text>
-            <Text style={d.result}>
+            {wallet.settings?.features.trade === false ? (
+              <Text
+                numberOfLines={1}
+                maxFontSizeMultiplier={1.3}
+                style={[d.status, d.statusOff]}
+              >
+                {t('home.tradingOff')}
+              </Text>
+            ) : (
+              <View style={d.status}>
+                <View style={d.liveDot} />
+                <Text
+                  numberOfLines={1}
+                  maxFontSizeMultiplier={1.3}
+                  style={d.statusText}
+                >
+                  {t('home.tradingLive')}
+                </Text>
+              </View>
+            )}
+          </View>
+          {wallet.settings?.traderStatsVisible !== false && (
+            <Text maxFontSizeMultiplier={1.3} style={d.result}>
               {t('home.success')}{' '}
               {settled.length
                 ? digits(Math.round((wins * 100) / settled.length)) + '%'
@@ -216,7 +243,7 @@ export function DashboardOverview({
                     count: settled.length,
                   })}
             </Text>
-          </View>
+          )}
         </Pressable>
       )}
       <View style={d.panel}>
@@ -262,6 +289,10 @@ export function DashboardOverview({
           )}
         </View>
       </View>
+      <LearnSection
+        learn={wallet.learn}
+        mediaUrl={path => photoUri(path) ?? path}
+      />
     </>
   );
 }
@@ -354,11 +385,10 @@ const d = StyleSheet.create({
     padding: 16,
     borderWidth: 1,
     borderColor: '#dcd6ce',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 13,
+    gap: 12,
     minHeight: 102,
   },
+  traderTop: { flexDirection: 'row', alignItems: 'center', gap: 13 },
   traderImage: {
     height: 60,
     width: 60,
@@ -366,25 +396,25 @@ const d = StyleSheet.create({
     borderWidth: 2,
     borderColor: teal,
   },
-  details: { flex: 1, gap: 4 },
-  traderName: { flex: 1, fontSize: 18, fontWeight: '700', color: navy },
+  details: { flex: 1, minWidth: 0, gap: 2 },
+  traderName: { fontSize: 18, lineHeight: 24, fontWeight: '700', color: navy },
   today: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingLeft: 12,
-    paddingRight: 4,
-    paddingVertical: 4,
+    paddingLeft: 10,
+    paddingRight: 3,
+    paddingVertical: 3,
     borderRadius: 18,
     backgroundColor: '#fff',
     borderWidth: 1,
     borderColor: '#e3ddd4',
   },
-  todayText: { fontSize: 14, fontWeight: '700', color: navy },
+  todayText: { fontSize: 12, fontWeight: '700', color: navy },
   todayIcon: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: '#e3f0ea',
@@ -395,11 +425,12 @@ const d = StyleSheet.create({
     fontWeight: '700',
     backgroundColor: '#d8e8df',
     borderRadius: 12,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
     overflow: 'hidden',
   },
-  caption: { fontSize: 13, color: '#556477' },
+  // Bangla and Hindi glyphs are taller; an explicit line height stops clipping.
+  caption: { fontSize: 13, lineHeight: 20, color: '#556477' },
   result: { color: teal, fontSize: 12, fontWeight: '700' },
   panel: {
     flexGrow: 2,
@@ -412,15 +443,20 @@ const d = StyleSheet.create({
     gap: 14,
   },
   title: { color: navy, fontSize: 18, fontWeight: '800' },
-  pills: { alignItems: 'flex-end', gap: 6, maxWidth: '49%' },
+  pills: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+  },
   status: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     backgroundColor: '#d5eee6',
     borderRadius: 15,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
     overflow: 'hidden',
   },
   statusOff: {

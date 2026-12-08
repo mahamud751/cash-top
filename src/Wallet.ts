@@ -29,6 +29,9 @@ export type Settings = {
   presets: Record<Currency, number[]>;
   instructions?: Record<'deposit' | 'withdraw', string>;
   traderVisible?: boolean;
+  traderStatsVisible?: boolean;
+  /** Title of the trading desk chart; '' keeps the app's own. */
+  chartTitle?: string;
 };
 export type Trader = {
   name: string;
@@ -55,8 +58,20 @@ export type ChatMessage = {
   file?: string;
   fileName?: string;
   fileType?: '' | 'image' | 'pdf';
+  /** 1 on the note support adds when it ends the chat. */
+  ended?: number;
 };
 export type PaymentMethod = { name: string; logo: string };
+export type LearnCard = {
+  title: string;
+  /** The short description shown on the card. */
+  summary: string;
+  /** The text of the page the card opens. */
+  body: string;
+  /** Served path or HTTPS address of the picture, or ''. */
+  image: string;
+};
+export type Learn = { heading: string; cards: LearnCard[] };
 /** The "How to deposit" page; the admin edits all of it in the console. */
 export type DepositPage = {
   title: string;
@@ -95,6 +110,8 @@ export type Wallet = {
   settings?: Settings;
   depositPage?: DepositPage;
   withdrawPage?: DepositPage;
+  /** The dashboard's LEARN section; only cards with a title are sent. */
+  learn?: Learn;
   userId?: number;
   /** The 4-digit code this user shares with friends. */
   referCode?: string;

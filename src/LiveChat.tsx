@@ -299,6 +299,14 @@ export function LiveChat({
               </View>
             ) : (
               messages.map(m => {
+                if (m.ended)
+                  return (
+                    <View key={m.id} style={styles.endedRow}>
+                      <Text style={styles.ended}>
+                        {t('chat.ended')} · {clock(m.time)}
+                      </Text>
+                    </View>
+                  );
                 const mine = m.sender === 'user';
                 return (
                   <View
@@ -544,6 +552,17 @@ const styles = StyleSheet.create({
     lineHeight: 22,
   },
   row: { flexDirection: 'row' },
+  endedRow: { alignItems: 'center', marginVertical: 6 },
+  ended: {
+    fontSize: 12,
+    color: muted,
+    textAlign: 'center',
+    backgroundColor: 'rgba(0,0,0,0.05)',
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+    overflow: 'hidden',
+  },
   rowMine: { justifyContent: 'flex-end' },
   rowTheirs: { justifyContent: 'flex-start' },
   bubble: {
