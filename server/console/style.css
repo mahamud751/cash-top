@@ -786,6 +786,16 @@ dialog .row {
   justify-content: flex-end;
   padding-top: 6px;
 }
+.notice-recipients {
+  display: grid;
+  gap: 6px;
+  max-height: 40vh;
+  overflow: auto;
+}
+.notice-recipients button {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
 @keyframes pop {
   from {
     opacity: 0;

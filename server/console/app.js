@@ -24,7 +24,7 @@ const permissionLabels = {
   ...pages,
   users: 'Users and wallet accounting',
   support: 'Live chat with users',
-  notifications: 'Notifications to all users',
+  notifications: 'Send notifications',
 };
 const sessionKey = 'cash.console.session';
 let consoleSession = '';
@@ -1964,17 +1964,103 @@ function editAutoReply() {
     submit: values => call('/admin/chat/auto', values),
   });
 }
-function sendNotice() {
+const noticeRecipient = (id, name, email) =>
+  [name, email || `User #${id}`].filter(Boolean).join(' · ');
+
+function chooseNoticeRecipient() {
+  const query = h('input', {
+    type: 'search',
+    required: true,
+    minlength: 2,
+    maxlength: 254,
+    autofocus: true,
+    oninput: () => {
+      results.replaceChildren();
+      status.textContent = '';
+      error.textContent = '';
+    },
+  });
+  const results = h('div', { class: 'notice-recipients' });
+  const status = h('p', { class: 'muted', role: 'status' });
+  const error = h('div', { class: 'error', role: 'alert' });
+  const searchButton = h('button', { class: 'primary' }, 'Search');
+  dialog.replaceChildren(
+    h(
+      'form',
+      {
+        onsubmit: async event => {
+          event.preventDefault();
+          searchButton.disabled = true;
+          query.disabled = true;
+          results.replaceChildren();
+          status.textContent = 'Searching…';
+          error.textContent = '';
+          const term = query.value.trim();
+          try {
+            const { recipients } = await call(
+              '/admin/notices?q=' + encodeURIComponent(term),
+            );
+            status.textContent = recipients.length ? '' : 'No matching users.';
+            results.replaceChildren(
+              ...recipients.map(user =>
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    class: 'ghost',
+                    onclick: () => {
+                      dialog.close();
+                      sendNotice(user);
+                    },
+                  },
+                  noticeRecipient(user.id, user.name, user.email),
+                ),
+              ),
+            );
+          } catch (err) {
+            status.textContent = '';
+            error.textContent = err.message;
+          } finally {
+            query.disabled = false;
+            searchButton.disabled = false;
+          }
+        },
+      },
+      h('h2', {}, 'Choose a notification recipient'),
+      field('Search by name, email or phone', query),
+      h(
+        'div',
+        { class: 'row' },
+        h(
+          'button',
+          { type: 'button', class: 'ghost', onclick: () => dialog.close() },
+          'Cancel',
+        ),
+        searchButton,
+      ),
+      status,
+      error,
+      results,
+    ),
+  );
+  dialog.showModal();
+}
+
+function sendNotice(recipient) {
   ask({
-    title: 'Send a notification to all users',
-    text: 'Every user sees it in the app under the bell icon.',
-    action: 'Send to all users',
+    title: recipient
+      ? 'Send a notification to one user'
+      : 'Send a notification to all users',
+    text: recipient
+      ? `To ${noticeRecipient(recipient.id, recipient.name, recipient.email)}. This user will see it under the bell icon.`
+      : 'Every user sees it in the app under the bell icon.',
+    action: recipient ? 'Send to this user' : 'Send to all users',
     fields: [
       { name: 'title', label: 'Title', max: 120 },
       { name: 'body', label: 'Message', multiline: true, max: 1000 },
     ],
     submit: (values, requestId) =>
-      call('/admin/notice', { ...values, requestId }),
+      call('/admin/notice', { ...values, requestId, recipientId: recipient?.id }),
   });
 }
 function deleteNotice(notice) {
@@ -2480,27 +2566,47 @@ const views = {
     learnSettings(),
   ],
   notifications() {
+    const canSendDirect = can('users');
     return [
       head(
         'Notifications',
         h(
-          'button',
-          { class: 'primary', onclick: sendNotice },
-          icon('plus'),
-          'Send to all users',
+          'div',
+          { class: 'row' },
+          h(
+            'button',
+            { class: canSendDirect ? 'ghost' : 'primary', onclick: () => sendNotice() },
+            'Send to all users',
+          ),
+          canSendDirect &&
+            h(
+              'button',
+              { class: 'primary', onclick: chooseNoticeRecipient },
+              icon('plus'),
+              'Send to one user',
+            ),
         ),
       ),
       h(
         'div',
         { class: 'card' },
         table(
-          [['Title'], ['Message'], ['Sent'], ['By'], ['']],
+          [['Title'], ['Message'], ['Recipient'], ['Sent'], ['By'], ['']],
           data.notices.map(notice =>
             h(
               'tr',
               {},
               td(h('b', {}, notice.title)),
               td(h('div', { class: 'message' }, notice.body)),
+              td(
+                notice.recipientId == null
+                  ? 'All users'
+                  : noticeRecipient(
+                      notice.recipientId,
+                      notice.recipientName,
+                      notice.recipientEmail,
+                    ),
+              ),
               td(when(notice.time)),
               td(notice.author),
               td(

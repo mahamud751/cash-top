@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { createNotices } from './management.mjs';
 async function withWallet(run) {
   const server = spawn(process.execPath, ['server/server.mjs'], {
     env: {
@@ -901,6 +903,82 @@ test('deposit and withdrawal decisions change posted balances exactly once', () 
       starting,
     );
   }));
+
+test('single-user notifications are private and broadcasts still reach both users', () =>
+  withWallet(async call => {
+    const [, second] = await call('/auth/register', {
+      name: 'Second User',
+      email: 'second@example.com',
+      phone: '+880 1700-000001',
+      password: 'correct horse',
+    });
+    const root = (route, body) => call(route, body, 'demo-test');
+    const secondUsers = [{ id: 2, name: 'Second User', email: 'second@example.com' }];
+    for (const term of ['Second', 'second@example.com', '000001']) {
+      const [status, { recipients }] = await root(
+        '/admin/notices?q=' + encodeURIComponent(term),
+      );
+      assert.equal(status, 200);
+      assert.deepEqual(recipients, secondUsers);
+    }
+    const direct = {
+      title: 'Private message',
+      body: 'Only the second user should see this.',
+      recipientId: 2,
+      requestId: 'test-notice-direct',
+    };
+    assert.equal((await root('/admin/notice', { ...direct, recipientId: null }))[0], 400);
+    assert.equal((await root('/admin/notice', { ...direct, recipientId: 99 }))[0], 400);
+    assert.equal((await root('/admin/notice', direct))[0], 200);
+    assert.equal((await root('/admin/notice', direct))[0], 200);
+    assert.equal((await root('/admin/notice', { title: 'Broadcast', body: 'For everyone' }))[0], 200);
+
+    const titles = wallet => wallet.notices.map(notice => notice.title);
+    assert.deepEqual(titles((await call('/wallet'))[1]), ['Broadcast']);
+    const secondWallet = () => call('/wallet', undefined, '', second.token);
+    assert.deepEqual(titles((await secondWallet())[1]), ['Broadcast', 'Private message']);
+    const [, history] = await root('/admin/overview');
+    const privateNotice = history.notices.find(notice => notice.title === direct.title);
+    assert.equal(privateNotice.recipientId, 2);
+    assert.equal(privateNotice.recipientEmail, 'second@example.com');
+
+    const credentials = { email: 'broadcast@example.com', password: 'test only password' };
+    await root('/admin/managers', { ...credentials, active: true, permissions: ['notifications'] });
+    const [, manager] = await call('/admin/manager/login', credentials);
+    const broadcastManager = (route, body) => call(route, body, '', manager.token);
+    assert.equal((await broadcastManager('/admin/notices?q=Second'))[0], 403);
+    assert.equal((await broadcastManager('/admin/notice', direct))[0], 403);
+    assert.deepEqual(titles((await broadcastManager('/admin/overview'))[1]), ['Broadcast']);
+    await broadcastManager('/admin/notice', { deleteId: privateNotice.id });
+    assert.deepEqual(titles((await secondWallet())[1]), ['Broadcast', 'Private message']);
+    assert.equal((await root('/admin/notice', { deleteId: privateNotice.id }))[0], 200);
+    assert.deepEqual(titles((await secondWallet())[1]), ['Broadcast']);
+  }));
+
+test('notifications saved before recipient support remain broadcasts', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.exec(`
+      CREATE TABLE users (
+        id INTEGER PRIMARY KEY, name TEXT, email TEXT, phone TEXT,
+        deleted INTEGER, blocked INTEGER
+      );
+      CREATE TABLE notices (
+        id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
+        time INTEGER NOT NULL, author TEXT NOT NULL DEFAULT '', request_id TEXT UNIQUE
+      );
+      INSERT INTO notices (title,body,time) VALUES ('Existing broadcast','Hello',1);
+    `);
+    for (let startup = 0; startup < 2; startup++) {
+      const notices = createNotices(db);
+      assert.equal(notices.list(true)[0].recipientId, null);
+      assert.deepEqual(notices.recent(1), notices.recent(2));
+      assert.equal(notices.recent(1)[0].title, 'Existing broadcast');
+    }
+  } finally {
+    db.close();
+  }
+});
 
 test('manager permissions scope queues, settings and support across active sessions', () =>
   withWallet(async call => {

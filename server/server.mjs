@@ -539,7 +539,7 @@ function walletResponse(wallet, admin) {
     ...wallet,
     support: support.own(wallet.userId),
     chatUnread: chat.unread(wallet.userId),
-    notices: notices.recent(),
+    notices: notices.recent(wallet.userId),
     events: wallet.events.map(({ note, ...entry }) => entry),
   };
 }
@@ -630,7 +630,7 @@ function overview(actor) {
     referralTeams: can('users') ? referralTeams(fx) : undefined,
     chats: can('support') ? chat.conversations() : [],
     chatAuto: can('support') ? chat.autoSettings() : undefined,
-    notices: can('notifications') ? notices.list() : [],
+    notices: can('notifications') ? notices.list(can('users')) : [],
   };
   if (!can('overview') && !can('users')) return result;
   const users = [
@@ -999,28 +999,44 @@ const server = http.createServer(async (req, res) => {
       const since = Number(data.after ?? url.searchParams.get('after') ?? 0);
       return respond(res, 200, chat.forSupport(id, since));
     }
+    if (route === '/admin/notices' && req.method === 'GET') {
+      if (actor && !actor.permissions.includes('users'))
+        throw new HttpError(403, 'User access is required to choose a recipient');
+      return respond(res, 200, {
+        recipients: notices.recipients(url.searchParams.get('q')),
+      });
+    }
     if (route === '/admin/notice' && req.method === 'POST') {
       const author = actor?.email ?? 'Administrator';
+      const includeDirect = !actor || actor.permissions.includes('users');
+      if (data.recipientId !== undefined && !includeDirect)
+        throw new HttpError(403, 'User access is required to choose a recipient');
       db.exec('BEGIN IMMEDIATE');
       try {
-        if (data.deleteId !== undefined) notices.remove(data.deleteId);
-        else notices.add(data, author);
-        addAudit.run(
-          Date.now(),
-          data.deleteId !== undefined
-            ? 'Notification deleted'
-            : 'Notification sent',
-          'BDT',
-          `${
-            data.deleteId !== undefined ? '#' + data.deleteId : data.title
-          } · by ${author}`,
-        );
+        if (data.deleteId !== undefined) {
+          if (notices.remove(data.deleteId, includeDirect))
+            addAudit.run(
+              Date.now(),
+              'Notification deleted',
+              'BDT',
+              `#${data.deleteId} · by ${author}`,
+            );
+        } else if (notices.add(data, author)) {
+          const recipient =
+            data.recipientId === undefined ? 'all users' : `user #${data.recipientId}`;
+          addAudit.run(
+            Date.now(),
+            'Notification sent',
+            'BDT',
+            `${data.title} · to ${recipient} · by ${author}`,
+          );
+        }
         db.exec('COMMIT');
       } catch (err) {
         db.exec('ROLLBACK');
         throw err;
       }
-      return respond(res, 200, { notices: notices.list() });
+      return respond(res, 200, { notices: notices.list(includeDirect) });
     }
     if (route === '/chat' && !admin) {
       if (req.method === 'POST') chat.send(sessionUser.id, data);

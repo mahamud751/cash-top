@@ -664,26 +664,55 @@ export function createChat(db) {
   };
 }
 
-// Notifications the admin sends to every user.
+// A notice with no recipient is shown to every user.
 export function createNotices(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS notices (
     id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT NOT NULL,
-    time INTEGER NOT NULL, author TEXT NOT NULL DEFAULT '', request_id TEXT UNIQUE
+    time INTEGER NOT NULL, author TEXT NOT NULL DEFAULT '', request_id TEXT UNIQUE,
+    recipient_id INTEGER
   )`);
+  if (
+    !db.prepare('PRAGMA table_info(notices)').all()
+      .some(column => column.name === 'recipient_id')
+  )
+    db.exec('ALTER TABLE notices ADD COLUMN recipient_id INTEGER');
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS notices_recipient ON notices(recipient_id, id)',
+  );
   const recent = db.prepare(
-    'SELECT id,title,body,time FROM notices ORDER BY id DESC LIMIT 30',
+    `SELECT id,title,body,time FROM notices
+     WHERE recipient_id IS NULL OR recipient_id=? ORDER BY id DESC LIMIT 30`,
   );
   const all = db.prepare(
-    'SELECT id,title,body,time,author FROM notices ORDER BY id DESC LIMIT 200',
+    `SELECT n.id,n.title,n.body,n.time,n.author,n.recipient_id AS recipientId,
+       u.name AS recipientName,u.email AS recipientEmail
+     FROM notices n LEFT JOIN users u ON u.id=n.recipient_id AND u.deleted=0
+     WHERE ? OR n.recipient_id IS NULL
+     ORDER BY n.id DESC LIMIT 200`,
   );
   const insert = db.prepare(
-    `INSERT INTO notices(title,body,time,author,request_id) VALUES(?,?,?,?,?)
+    `INSERT INTO notices(title,body,time,author,request_id,recipient_id) VALUES(?,?,?,?,?,?)
      ON CONFLICT(request_id) DO NOTHING`,
   );
-  const remove = db.prepare('DELETE FROM notices WHERE id=?');
+  const activeRecipient = db.prepare(
+    'SELECT id FROM users WHERE id=? AND deleted=0 AND blocked=0',
+  );
+  const searchRecipients = db.prepare(
+    `SELECT id,name,email FROM users WHERE deleted=0 AND blocked=0
+       AND (instr(lower(name),?)>0 OR instr(lower(email),?)>0 OR instr(phone,?)>0)
+     ORDER BY name COLLATE NOCASE,id LIMIT 20`,
+  );
+  const remove = db.prepare(
+    'DELETE FROM notices WHERE id=? AND (? OR recipient_id IS NULL)',
+  );
   return {
-    recent: () => recent.all(),
-    list: () => all.all(),
+    recent: userId => recent.all(userId),
+    list: includeDirect => all.all(Number(includeDirect)),
+    recipients(query) {
+      const term = textOf(query, 254).toLowerCase();
+      requireValue(term.length >= 2, 'Enter at least two characters to search');
+      return searchRecipients.all(term, term, term);
+    },
     add(data, author = '') {
       const title = textOf(data.title, 120);
       const body = textOf(data.body, 1000);
@@ -691,11 +720,29 @@ export function createNotices(db) {
         title && body,
         'Enter a title of up to 120 characters and a message of up to 1,000',
       );
-      insert.run(title, body, Date.now(), author, data.requestId ?? null);
+      const { recipientId } = data;
+      if (recipientId !== undefined) {
+        requireValue(
+          Number.isSafeInteger(recipientId) &&
+            recipientId > 0 &&
+            activeRecipient.get(recipientId),
+          'Choose an active user',
+        );
+      }
+      return (
+        insert.run(
+          title,
+          body,
+          Date.now(),
+          author,
+          data.requestId ?? null,
+          recipientId ?? null,
+        ).changes === 1
+      );
     },
-    remove(id) {
+    remove(id, includeDirect) {
       requireValue(Number.isSafeInteger(id), 'Choose a notification');
-      remove.run(id);
+      return remove.run(id, Number(includeDirect)).changes === 1;
     },
   };
 }
