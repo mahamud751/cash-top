@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Circle, Path } from 'react-native-svg';
-import { t } from './i18n';
+import { t, useLanguage } from './i18n';
 import { Icon } from './Visuals';
 import {
   inputAmount,
@@ -132,12 +132,27 @@ export function DepositPage({
   error: string;
   mediaUrl: (path: string) => string;
   onClose: () => void;
-  onSubmit: (amount: number, orderId: string) => void;
+  /** payTo is where a withdrawal is sent: a method of the page and an account. */
+  onSubmit: (
+    amount: number,
+    orderId: string,
+    payTo?: { method: string; account: string },
+  ) => void;
 }) {
   const withdraw = kind === 'withdraw';
+  const { language } = useLanguage();
+  // The admin's text for the user's language, or the main text.
+  const shown = (key: 'title' | 'steps' | 'binanceTitle' | 'binanceText') =>
+    (language !== 'en' && page?.translations?.[language]?.[key]) ||
+    page?.[key] ||
+    '';
   const [amount, setAmount] = useState(presets[0] ?? 0);
   const [typed, setTyped] = useState('');
   const [orderId, setOrderId] = useState('');
+  // Kept between openings, so a user who withdraws again need not retype them.
+  const [payMethod, setPayMethod] = useState('');
+  const [account, setAccount] = useState('');
+  const [bad, setBad] = useState<'' | 'method' | 'account' | 'amount'>('');
   const [problem, setProblem] = useState('');
   const missing = !!problem;
   const setMissing = (on: boolean) =>
@@ -153,6 +168,7 @@ export function DepositPage({
     setTyped('');
     setOrderId('');
     setMissing(false);
+    setBad('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, currency]);
   const logo = (url: string) =>
@@ -161,12 +177,26 @@ export function DepositPage({
   const requested = parseAmount(typed, currency);
   const valid = Number.isSafeInteger(requested) && requested > 0;
   const fee = valid ? commissionOf(requested, rate) : 0;
+  const methods = page?.methods.map(m => m.name) ?? [];
+  // A method the admin has since removed no longer counts as chosen.
+  const chosen = methods.includes(payMethod) ? payMethod : '';
+  const fail = (field: typeof bad, message: string) => {
+    setBad(field);
+    setProblem(message);
+  };
   const submit = () => {
     if (withdraw) {
-      if (!valid) return setProblem(t('sheet.invalid', { currency }));
-      if (requested > available) return setProblem(t('withdraw.tooMuch'));
+      if (methods.length && !chosen)
+        return fail('method', t('withdraw.methodMissing'));
+      if (!account.trim()) return fail('account', t('withdraw.accountMissing'));
+      if (!valid) return fail('amount', t('sheet.invalid', { currency }));
+      if (requested > available) return fail('amount', t('withdraw.tooMuch'));
+      setBad('');
       setProblem('');
-      return onSubmit(requested, '');
+      return onSubmit(requested, '', {
+        method: chosen,
+        account: account.trim(),
+      });
     }
     const id = orderId.trim();
     if (!id) return setMissing(true);
@@ -201,7 +231,7 @@ export function DepositPage({
               <Icon name="close" color={ink} size={20} />
             </Pressable>
             <Text numberOfLines={1} style={p.title}>
-              {page?.title ||
+              {shown('title') ||
                 t(withdraw ? 'action.withdraw' : 'entry.depositOther')}
             </Text>
           </View>
@@ -219,7 +249,7 @@ export function DepositPage({
             <View style={p.card}>
               <View style={p.stepsRow}>
                 <Text style={[p.body, p.flex]} selectable>
-                  {page?.steps ?? ''}
+                  {shown('steps')}
                 </Text>
                 {!!page?.whatsapp && (
                   <Pressable
@@ -256,9 +286,9 @@ export function DepositPage({
             {!!page && (
               <View style={[p.card, p.binance]}>
                 <View style={p.flex}>
-                  <Text style={p.cardTitle}>{page.binanceTitle}</Text>
+                  <Text style={p.cardTitle}>{shown('binanceTitle')}</Text>
                   <Text style={p.body} selectable>
-                    {page.binanceText}
+                    {shown('binanceText')}
                   </Text>
                 </View>
                 <Logo
@@ -272,6 +302,57 @@ export function DepositPage({
             <View style={p.card}>
               {withdraw ? (
                 <>
+                  {!!methods.length && (
+                    <>
+                      <Text style={p.label}>{t('withdraw.method')}</Text>
+                      <View style={p.chips}>
+                        {methods.map(name => (
+                          <Pressable
+                            key={name}
+                            accessibilityRole="radio"
+                            accessibilityState={{ selected: chosen === name }}
+                            onPress={() => {
+                              setPayMethod(name);
+                              if (bad === 'method') fail('', '');
+                            }}
+                            style={[
+                              p.chip,
+                              chosen === name && p.presetOn,
+                              bad === 'method' && p.inputError,
+                            ]}
+                          >
+                            <Text
+                              numberOfLines={1}
+                              style={[
+                                p.presetText,
+                                chosen === name && p.presetTextOn,
+                              ]}
+                            >
+                              {name}
+                            </Text>
+                          </Pressable>
+                        ))}
+                      </View>
+                    </>
+                  )}
+                  <Text style={p.label}>{t('withdraw.account')}</Text>
+                  <TextInput
+                    accessibilityLabel={t('withdraw.account')}
+                    value={account}
+                    onChangeText={text => {
+                      setAccount(text);
+                      if (bad === 'account') fail('', '');
+                    }}
+                    placeholder={t('withdraw.accountPlaceholder')}
+                    placeholderTextColor="#9aa5a0"
+                    selectionColor={accent}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    maxLength={80}
+                    returnKeyType="done"
+                    onFocus={showForm}
+                    style={[p.input, bad === 'account' && p.inputError]}
+                  />
                   <Text style={p.label}>
                     {t('sheet.amountIn', { currency })}
                   </Text>
@@ -280,7 +361,7 @@ export function DepositPage({
                     value={typed}
                     onChangeText={text => {
                       setTyped(text);
-                      if (problem) setProblem('');
+                      if (bad === 'amount') fail('', '');
                     }}
                     placeholder="0.00"
                     placeholderTextColor="#9aa5a0"
@@ -288,7 +369,11 @@ export function DepositPage({
                     keyboardType="decimal-pad"
                     returnKeyType="done"
                     onFocus={showForm}
-                    style={[p.input, p.amountInput, missing && p.inputError]}
+                    style={[
+                      p.input,
+                      p.amountInput,
+                      bad === 'amount' && p.inputError,
+                    ]}
                   />
                   <Pressable
                     accessibilityRole="button"
@@ -465,6 +550,15 @@ const p = StyleSheet.create({
     borderColor: line,
     backgroundColor: '#f6f8f7',
     alignItems: 'center',
+  },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: {
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: line,
+    backgroundColor: '#f6f8f7',
   },
   presetOn: { borderColor: accent, backgroundColor: '#e2f1e9' },
   presetText: { fontWeight: '700', color: ink },

@@ -1,5 +1,7 @@
 export const currencies = ['BDT', 'USDT', 'INR'];
 export const actions = ['deposit', 'withdraw', 'trade'];
+// How many deposit amount buttons each currency can have.
+export const maxPresets = 8;
 export const defaultSettings = {
   name: 'Cash',
   currency: 'USDT',
@@ -41,12 +43,13 @@ export function validateSettings(settings, previous = defaultSettings) {
       const amounts = presets?.[code];
       return (
         Array.isArray(amounts) &&
-        amounts.length === 4 &&
-        new Set(amounts).size === 4 &&
+        amounts.length >= 1 &&
+        amounts.length <= maxPresets &&
+        new Set(amounts).size === amounts.length &&
         amounts.every(value => Number.isSafeInteger(value) && value > 0)
       );
     }),
-    'Enter four distinct, positive deposit presets for each currency',
+    `Enter 1 to ${maxPresets} different, positive deposit presets for each currency`,
   );
   const notes = settings?.instructions ?? previous.instructions;
   requireValue(

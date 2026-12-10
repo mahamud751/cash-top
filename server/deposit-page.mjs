@@ -4,6 +4,22 @@ import { requireValue } from './accounting.mjs';
 // edits every text, the WhatsApp number, every logo and the withdrawal
 // commission from the console.
 export const pageKinds = ['deposit', 'withdraw'];
+// The page texts can be written again in Bangla and Hindi; the app shows the
+// one for the user's language, or the main (English) text when it is empty.
+export const pageLanguages = ['bn', 'hi'];
+export const translatedTexts = {
+  title: 60,
+  steps: 2000,
+  binanceTitle: 60,
+  binanceText: 2000,
+};
+const blankTranslations = () =>
+  Object.fromEntries(
+    pageLanguages.map(lang => [
+      lang,
+      Object.fromEntries(Object.keys(translatedTexts).map(key => [key, ''])),
+    ]),
+  );
 export const maxMethods = 10;
 const methods = [
   'bKash',
@@ -83,7 +99,24 @@ export function validatePage(kind, page, checkLogo) {
     binanceTitle: text(page.binanceTitle, 60, 'a Binance box title'),
     binanceText: text(page.binanceText, 2000, 'the Binance steps'),
     binanceLogo: checkLogo(page.binanceLogo ?? ''),
+    translations: blankTranslations(),
   };
+  for (const lang of pageLanguages)
+    for (const [key, max] of Object.entries(translatedTexts))
+      result.translations[lang][key] = text(
+        page.translations?.[lang]?.[key] ?? '',
+        max,
+        `the ${lang === 'bn' ? 'Bangla' : 'Hindi'} ${
+          key === 'binanceTitle'
+            ? 'Binance box title'
+            : key === 'binanceText'
+            ? 'Binance steps'
+            : key === 'steps'
+            ? `${kind} steps`
+            : 'page title'
+        }`,
+        false,
+      );
   if (kind === 'withdraw') {
     requireValue(
       Number.isInteger(page.commission) &&
@@ -112,20 +145,28 @@ export function createPaymentPages(db) {
       row(kind),
       JSON.stringify(defaultPages[kind]),
     );
-  const read = kind =>
-    JSON.parse(
+  // Pages saved before translations existed get empty ones.
+  const read = kind => {
+    const page = JSON.parse(
       db.prepare('SELECT data FROM deposit_page WHERE id=?').get(row(kind))
         .data,
     );
+    const translations = blankTranslations();
+    for (const lang of pageLanguages)
+      Object.assign(translations[lang], page.translations?.[lang]);
+    return { ...page, translations };
+  };
   const write = (kind, page) =>
     db
       .prepare('UPDATE deposit_page SET data=? WHERE id=?')
       .run(JSON.stringify(page), row(kind));
   // Every uploaded logo address either page uses.
   const logos = () =>
-    pageKinds.flatMap(kind => {
-      const page = read(kind);
-      return [page.binanceLogo, ...page.methods.map(m => m.logo)];
-    }).filter(Boolean);
+    pageKinds
+      .flatMap(kind => {
+        const page = read(kind);
+        return [page.binanceLogo, ...page.methods.map(m => m.logo)];
+      })
+      .filter(Boolean);
   return { read, write, logos };
 }

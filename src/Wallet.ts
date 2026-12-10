@@ -19,6 +19,8 @@ export type Entry = {
   time: number;
   note?: string;
   reverses?: number | null;
+  /** A referral commission paid to this user, or its reversal. */
+  referral?: boolean;
   /** The currency and amount the entry was made in. */
   original?: { amount: number; currency: Currency };
 };
@@ -81,8 +83,33 @@ export type DepositPage = {
   binanceTitle: string;
   binanceText: string;
   binanceLogo: string;
+  /** The texts again in Bangla and Hindi; '' shows the main text. */
+  translations?: Partial<
+    Record<
+      'bn' | 'hi',
+      Partial<
+        Record<'title' | 'steps' | 'binanceTitle' | 'binanceText', string>
+      >
+    >
+  >;
   /** Withdraw page only: the commission in basis points (500 is 5%). */
   commission?: number;
+};
+/** The user's referrals and the commission rules; amounts in the chosen currency. */
+export type Referral = {
+  /** Accounts opened with this user's refer code. */
+  invited: number;
+  /** Of those, how many have deposited. */
+  active: number;
+  teamDeposit: number;
+  earned: number;
+  /** Paid per approved deposit of a referred user; 0 when off. */
+  depositBonus: number;
+  depositMode: 'first' | 'every';
+  /** Referred users with a deposit needed for the daily commission. */
+  dailyMin: number;
+  /** Daily commission in basis points (100 is 1%); 0 when off. */
+  dailyRate: number;
 };
 export type Notice = { id: number; title: string; body: string; time: number };
 export type Wallet = {
@@ -115,6 +142,7 @@ export type Wallet = {
   userId?: number;
   /** The 4-digit code this user shares with friends. */
   referCode?: string;
+  referral?: Referral;
   name?: string;
   email?: string;
   phone?: string;
