@@ -1051,3 +1051,255 @@ test('console sessions authorize admin requests and are revoked on logout', () =
       200,
     );
   }));
+
+test('referral commission: fixed USDT per deposit and a daily rate on team deposits', () =>
+  withWallet(async call => {
+    const key = 'demo-test';
+    const [, own] = await call('/wallet?currency=USDT');
+    const code = own.referCode;
+    assert.match(code, /^\d{4}$/);
+    // Invalid amounts are refused.
+    assert.equal(
+      (
+        await call('/admin/referral', { referral: { depositBonus: -1 } }, key)
+      )[0],
+      400,
+    );
+    const save = referral =>
+      call('/admin/referral', { referral, userId: 1 }, key);
+    assert.equal(
+      (
+        await save({
+          depositBonus: 2000000,
+          depositMode: 'first',
+          dailyMin: 1,
+          dailyRate: 100,
+        })
+      )[0],
+      200,
+    );
+    const [, friend] = await call('/auth/register', {
+      name: 'Friend',
+      phone: 'id-55501',
+      password: 'abc123',
+      referral: code,
+    });
+    const deposit = async () => {
+      await call(
+        '/deposit',
+        { amount: 5000000, currency: 'USDT', orderId: 'TX1' },
+        '',
+        friend.token,
+      );
+      const [, audit] = await call(
+        `/admin/audit?userId=${friend.userId ?? 2}&currency=USDT`,
+        undefined,
+        key,
+      );
+      const pending = audit.events.find(
+        e => e.kind === 'deposit' && e.status === 'pending',
+      );
+      const [status] = await call(
+        '/admin/review',
+        {
+          userId: friend.userId ?? 2,
+          id: pending.id,
+          status: 'approved',
+          currency: 'USDT',
+        },
+        key,
+      );
+      assert.equal(status, 200);
+    };
+    const earned = async () => {
+      const [, wallet] = await call('/wallet?currency=USDT');
+      return wallet;
+    };
+    await deposit();
+    let wallet = await earned();
+    assert.equal(wallet.referral.invited, 1);
+    assert.equal(wallet.referral.active, 1);
+    assert.equal(wallet.referral.earned, 2000000);
+    assert.equal(wallet.events.filter(e => e.referral).length, 1);
+    // "first" mode: a second deposit pays nothing more.
+    await deposit();
+    assert.equal((await earned()).referral.earned, 2000000);
+    // "every" mode pays each approved deposit.
+    await save({
+      depositBonus: 2000000,
+      depositMode: 'every',
+      dailyMin: 5,
+      dailyRate: 100,
+    });
+    await deposit();
+    assert.equal((await earned()).referral.earned, 4000000);
+    // Daily: 1% of 15 USDT team deposits once the team is big enough,
+    // and only once per day however often it runs.
+    const before = (await earned()).balance;
+    await save({
+      depositBonus: 2000000,
+      depositMode: 'every',
+      dailyMin: 1,
+      dailyRate: 100,
+    });
+    await save({
+      depositBonus: 2000000,
+      depositMode: 'every',
+      dailyMin: 1,
+      dailyRate: 100,
+    });
+    wallet = await earned();
+    assert.equal(wallet.balance - before, 150000);
+    assert.equal(wallet.referral.earned, 4150000);
+    const [, overview] = await call('/admin/overview', undefined, key);
+    assert.equal(overview.referralPayouts.length, 3);
+    assert.equal(overview.referralTeams[0].earned, 4150000);
+  }));
+
+test('deposit and withdraw pages keep Bangla and Hindi texts', () =>
+  withWallet(async call => {
+    const key = 'demo-test';
+    const [, before] = await call('/wallet');
+    // Pages saved before translations existed read with empty ones.
+    assert.equal(before.depositPage.translations.bn.steps, '');
+    for (const kind of ['deposit', 'withdraw']) {
+      const page = structuredClone(before[`${kind}Page`]);
+      page.translations.bn.steps = '  বাংলা ধাপ  ';
+      page.translations.hi.title = 'हिन्दी शीर्षक';
+      const [status] = await call('/admin/deposit-page', { kind, page }, key);
+      assert.equal(status, 200);
+    }
+    const [, after] = await call('/wallet');
+    for (const kind of ['deposit', 'withdraw']) {
+      const page = after[`${kind}Page`];
+      assert.equal(page.translations.bn.steps, 'বাংলা ধাপ');
+      assert.equal(page.translations.hi.title, 'हिन्दी शीर्षक');
+      assert.equal(page.translations.hi.steps, '');
+      // The main (English) text is unchanged.
+      assert.equal(page.steps, before[`${kind}Page`].steps);
+    }
+    const page = structuredClone(after.depositPage);
+    page.translations.bn.title = 'x'.repeat(61);
+    assert.equal(
+      (await call('/admin/deposit-page', { kind: 'deposit', page }, key))[0],
+      400,
+    );
+  }));
+
+test('each currency can have 1 to 8 different deposit presets', () =>
+  withWallet(async call => {
+    const key = 'demo-test';
+    const [, opening] = await call('/wallet');
+    const save = presets =>
+      call(
+        '/admin/settings',
+        {
+          settings: {
+            ...opening.settings,
+            presets: { ...opening.settings.presets, ...presets },
+          },
+        },
+        key,
+      );
+    const six = [50000, 100000, 200000, 300000, 1000000, 2000000];
+    assert.equal((await save({ BDT: six }))[0], 200);
+    assert.deepEqual((await call('/wallet'))[1].settings.presets.BDT, six);
+    // A new amount can be deposited.
+    assert.equal(
+      (
+        await call('/deposit', {
+          currency: 'BDT',
+          amount: 2000000,
+          orderId: 'TX6',
+        })
+      )[0],
+      200,
+    );
+    assert.equal((await save({ BDT: [50000] }))[0], 200);
+    for (const bad of [
+      [],
+      [1, 2, 3, 4, 5, 6, 7, 8, 9],
+      [50000, 50000],
+      [50000, -1],
+      [50000, 1.5],
+    ])
+      assert.equal((await save({ BDT: bad }))[0], 400);
+  }));
+
+test('a withdrawal says which method and account to pay', () =>
+  withWallet(async call => {
+    const key = 'demo-test';
+    const withdraw = body =>
+      call('/withdraw', { currency: 'BDT', amount: 10000, ...body });
+    // The account is required, and the method must be one the page lists.
+    assert.equal((await withdraw({ account: '   ', method: 'bKash' }))[0], 400);
+    assert.equal(
+      (await withdraw({ account: '01700000000', method: 'PayPal' }))[0],
+      400,
+    );
+    assert.equal(
+      (await withdraw({ account: '01700000000', method: '' }))[0],
+      400,
+    );
+    assert.equal(
+      (await withdraw({ account: '01700000000', method: 'bKash' }))[0],
+      200,
+    );
+    // Older apps send no account and still work.
+    assert.equal((await withdraw({}))[0], 200);
+    const [, overview] = await call('/admin/overview', undefined, key);
+    const notes = overview.pending.map(item => item.note);
+    assert.ok(
+      notes.some(note =>
+        /^Pay to: bKash 01700000000 · Commission 5%: 5\.00 BDT · Pay out: 95\.00 BDT$/.test(
+          note,
+        ),
+      ),
+    );
+    assert.equal(notes.filter(note => note.startsWith('Pay to')).length, 1);
+  }));
+
+test('the admin can set the win rate and trades on the trader card', () =>
+  withWallet(async call => {
+    const key = 'demo-test';
+    const [, opening] = await call('/wallet');
+    assert.deepEqual(opening.settings.traderStats, {
+      winRate: null,
+      trades: null,
+    });
+    const save = traderStats =>
+      call(
+        '/admin/settings',
+        { settings: { ...opening.settings, traderStats } },
+        key,
+      );
+    assert.equal((await save({ winRate: 87, trades: 1250 }))[0], 200);
+    assert.deepEqual((await call('/wallet'))[1].settings.traderStats, {
+      winRate: 87,
+      trades: 1250,
+    });
+    // Other settings changes keep them.
+    const [, current] = await call('/wallet');
+    const { traderStats, ...rest } = current.settings;
+    assert.equal(
+      (
+        await call(
+          '/admin/settings',
+          { settings: { ...rest, name: 'Cash Two' } },
+          key,
+        )
+      )[0],
+      200,
+    );
+    assert.equal((await call('/wallet'))[1].settings.traderStats.winRate, 87);
+    assert.equal((await save({ winRate: null, trades: null }))[0], 200);
+    for (const bad of [
+      { winRate: 101, trades: 1 },
+      { winRate: -1, trades: 1 },
+      { winRate: 50.5, trades: 1 },
+      { winRate: 50, trades: -2 },
+      { winRate: '50', trades: 1 },
+    ])
+      assert.equal((await save(bad))[0], 400);
+    assert.equal(traderStats.trades, 1250);
+  }));

@@ -759,7 +759,7 @@ function reviewTable(list, label) {
     [
       ['User'],
       ['Requested'],
-      [label === 'Withdrawals' ? 'Commission and pay out' : 'Order ID'],
+      [label === 'Withdrawals' ? 'Pay to, commission and pay out' : 'Order ID'],
       ['Amount', 1],
       ['', 1],
     ],
@@ -1048,6 +1048,17 @@ function paymentPageSettings(kind) {
       required: key !== 'whatsapp',
       oninput: e => (page[key] = e.target.value),
     });
+  // The same texts in Bangla and Hindi; empty shows the English text.
+  page.translations ??= {};
+  for (const lang of ['bn', 'hi']) page.translations[lang] ??= {};
+  const translated = (lang, key, max, rows) =>
+    h(rows ? 'textarea' : 'input', {
+      value: page.translations[lang][key] ?? '',
+      maxlength: max,
+      rows,
+      placeholder: 'Leave empty to show the English text',
+      oninput: e => (page.translations[lang][key] = e.target.value),
+    });
   // A logo preview with Upload and Remove buttons; set() stores the new address.
   const logoPicker = (url, label, set) => {
     const input = h('input', {
@@ -1172,7 +1183,7 @@ function paymentPageSettings(kind) {
       h(
         'p',
         { class: 'muted small' },
-        `Everything users see on the "${page.title}" page in the app. Changes show in the app after Save.`,
+        `Everything users see on the "${page.title}" page in the app. Write the texts in English, and again in Bangla and Hindi below: the app shows the user's language, or English when that box is empty. Changes show in the app after Save.`,
       ),
       h(
         'form',
@@ -1194,6 +1205,7 @@ function paymentPageSettings(kind) {
             }
           },
         },
+        h('h3', {}, 'English (main text)'),
         field('Page title', text('title', 60)),
         field(
           `How to ${kind} (steps shown in the first box)`,
@@ -1238,6 +1250,23 @@ function paymentPageSettings(kind) {
             page.binanceLogo,
             'Binance',
             url => (page.binanceLogo = url),
+          ),
+        ),
+        [
+          ['bn', 'বাংলা (Bangla)'],
+          ['hi', 'हिन्दी (Hindi)'],
+        ].map(([lang, label]) =>
+          h(
+            'details',
+            {
+              class: 'field',
+              open: Object.values(page.translations[lang]).some(v => v),
+            },
+            h('summary', {}, h('strong', {}, `${label} texts`)),
+            field('Page title', translated(lang, 'title', 60)),
+            field(`How to ${kind} (steps)`, translated(lang, 'steps', 2000, 6)),
+            field('Binance box title', translated(lang, 'binanceTitle', 60)),
+            field('Binance box text', translated(lang, 'binanceText', 2000, 5)),
           ),
         ),
         error,
@@ -1958,6 +1987,97 @@ function deleteNotice(notice) {
   });
 }
 
+// Referral commission: a fixed USDT amount for a referred user's approved
+// deposit, and a daily percentage of team deposits for big referrers.
+function referralSettingsForm() {
+  const settings = data.referralSettings;
+  const bonus = h('input', {
+    value: plain(settings.depositBonus, 'USDT'),
+    inputmode: 'decimal',
+  });
+  const mode = h(
+    'select',
+    {},
+    h(
+      'option',
+      { value: 'first', selected: settings.depositMode === 'first' },
+      'First approved deposit only',
+    ),
+    h(
+      'option',
+      { value: 'every', selected: settings.depositMode === 'every' },
+      'Every approved deposit',
+    ),
+  );
+  const min = h('input', {
+    value: String(settings.dailyMin),
+    inputmode: 'numeric',
+  });
+  const rate = h('input', {
+    value: String(settings.dailyRate / 100),
+    inputmode: 'decimal',
+  });
+  const error = h('div', { class: 'error', role: 'alert' });
+  const button = h('button', { class: 'primary' }, 'Save commission');
+  return h(
+    'form',
+    {
+      class: 'card',
+      onsubmit: async e => {
+        e.preventDefault();
+        error.textContent = '';
+        const depositBonus = parse(bonus.value, 'USDT');
+        if (!(depositBonus >= 0))
+          return (error.textContent =
+            'Enter the deposit commission in USDT, such as 2 or 0.5.');
+        const dailyMin = Number(min.value.trim());
+        if (!/^\d+$/.test(min.value.trim()) || dailyMin < 1)
+          return (error.textContent =
+            'Enter how many referred users with a deposit are needed (1 or more).');
+        const percent = rate.value.trim();
+        if (!/^\d+(\.\d{1,2})?$/.test(percent))
+          return (error.textContent =
+            'Enter the daily commission in percent with up to two decimals, such as 1 or 0.25.');
+        const referral = {
+          depositBonus,
+          depositMode: mode.value,
+          dailyMin,
+          dailyRate: Math.round(Number(percent) * 100),
+        };
+        button.disabled = true;
+        try {
+          await call('/admin/referral', { referral });
+          toast('Referral commission saved');
+          await reload();
+          render();
+        } catch (err) {
+          button.disabled = false;
+          error.textContent = err.message;
+        }
+      },
+    },
+    h('h2', {}, 'Referral commission'),
+    h(
+      'p',
+      { class: 'muted' },
+      "Commission is paid in USDT into the referrer's wallet as income. Enter 0 to turn a commission off.",
+    ),
+    h('h3', {}, 'Deposit commission'),
+    field('Commission per approved deposit (USDT)', bonus),
+    field('Pay commission on', mode),
+    h('h3', {}, 'Daily commission'),
+    field('Referred users with a deposit needed', min),
+    field('Daily commission (% of their total deposits)', rate),
+    h(
+      'p',
+      { class: 'muted small' },
+      'Paid once a day (Dhaka time) to every referrer with at least this many referred users who have deposited. Example: 50 users with 5,000 USDT in deposits at 1% earn 50 USDT a day.',
+    ),
+    error,
+    button,
+  );
+}
+
 function referrerCell(r) {
   if (r.referrerId)
     return h(
@@ -2043,6 +2163,12 @@ const views = {
     const top = [...byReferrer.values()].sort(
       (a, b) => b.count - a.count || b.last - a.last,
     );
+    const teams = new Map(
+      (data.referralTeams ?? []).map(t => [t.referrerId, t]),
+    );
+    const payouts = data.referralPayouts ?? [];
+    const settings = data.referralSettings;
+    const paidTotal = payouts.reduce((sum, p) => sum + p.amount, 0);
     return [
       head(
         'Referrals',
@@ -2084,15 +2210,29 @@ const views = {
           'Promo code sign-ups',
           String(list.filter(r => !/^\d+$/.test(r.code)).length),
         ),
+        stat('Commission paid', money(paidTotal, 'USDT')),
       ),
+      can('settings') && settings && referralSettingsForm(),
       h(
         'div',
         { class: 'card' },
         h('h2', {}, 'Top referrers'),
         table(
-          [['Referrer'], ['Phone'], ['Referred', 1], ['Last referral']],
-          top.map(r =>
-            h(
+          [
+            ['Referrer'],
+            ['Phone'],
+            ['Referred', 1],
+            ['Deposited', 1],
+            ['Team deposits', 1],
+            ['Commission earned', 1],
+            ['Last referral'],
+          ],
+          top.map(r => {
+            const team = teams.get(r.referrerId);
+            const daily =
+              settings?.dailyRate > 0 &&
+              (team?.active ?? 0) >= settings.dailyMin;
+            return h(
               'tr',
               {
                 class: 'link',
@@ -2101,9 +2241,17 @@ const views = {
               td(referrerCell(r)),
               td(r.referrerPhone || '–'),
               td(String(r.count), 1),
+              td(
+                `${team?.active ?? 0}${
+                  settings ? ` / ${settings.dailyMin}` : ''
+                }${daily ? ' · daily' : ''}`,
+                1,
+              ),
+              td(money(team?.deposit ?? 0, 'USDT'), 1),
+              td(money(team?.earned ?? 0, 'USDT'), 1),
               td(when(r.last)),
-            ),
-          ),
+            );
+          }),
           'No one has referred a user yet.',
         ),
       ),
@@ -2140,6 +2288,40 @@ const views = {
             ),
           ),
           'No accounts were opened with a referral code yet.',
+        ),
+      ),
+      h(
+        'div',
+        { class: 'card' },
+        h('h2', {}, 'Commission payouts'),
+        table(
+          [['Paid'], ['Referrer'], ['For'], ['Amount', 1]],
+          payouts.map(p =>
+            h(
+              'tr',
+              {},
+              td(when(p.time)),
+              td(
+                h(
+                  'a',
+                  { href: `#user/${p.referrerId}` },
+                  p.referrerName || `User #${p.referrerId}`,
+                ),
+              ),
+              td(
+                p.kind === 'deposit'
+                  ? `Deposit by ${
+                      p.referredName || `User #${p.referredId}`
+                    } · ${money(p.base, 'USDT')}`
+                  : `Daily · ${p.count} users · ${money(
+                      p.base,
+                      'USDT',
+                    )} team deposits`,
+              ),
+              td(money(p.amount, 'USDT'), 1),
+            ),
+          ),
+          'No referral commission has been paid yet.',
         ),
       ),
     ];
@@ -2479,6 +2661,23 @@ const views = {
       type: 'checkbox',
       checked: s.traderStatsVisible !== false,
     });
+    // Empty keeps the user's own numbers in the app.
+    const winRate = h('input', {
+      value: s.traderStats?.winRate ?? '',
+      inputmode: 'numeric',
+      placeholder: 'Automatic',
+    });
+    const tradeCount = h('input', {
+      value: s.traderStats?.trades ?? '',
+      inputmode: 'numeric',
+      placeholder: 'Automatic',
+    });
+    const whole = (input, max) => {
+      const text = input.value.trim();
+      if (!text) return null;
+      if (!/^\d+$/.test(text) || Number(text) > max) return NaN;
+      return Number(text);
+    };
     const depositNote = h('textarea', {
       rows: 4,
       maxlength: 1000,
@@ -2517,6 +2716,16 @@ const views = {
           onsubmit: async e => {
             e.preventDefault();
             error.textContent = '';
+            const traderStats = {
+              winRate: whole(winRate, 100),
+              trades: whole(tradeCount, 1000000),
+            };
+            if (Number.isNaN(traderStats.winRate))
+              return (error.textContent =
+                'Enter a win rate from 0 to 100, or leave it empty.');
+            if (Number.isNaN(traderStats.trades))
+              return (error.textContent =
+                'Enter a whole number of trades, or leave it empty.');
             try {
               await call('/admin/settings', {
                 previousSettings: s,
@@ -2526,6 +2735,7 @@ const views = {
                   currency: code.value,
                   traderVisible: traderVisible.checked,
                   traderStatsVisible: traderStatsVisible.checked,
+                  traderStats,
                   chartTitle: chartTitle.value,
                   instructions: {
                     deposit: depositNote.value,
@@ -2583,7 +2793,7 @@ const views = {
             h(
               'p',
               { class: 'muted small' },
-              'Four amounts per currency, separated by commas.',
+              'Up to 8 different amounts per currency, separated by commas, such as 500, 1000, 2000, 3000, 10000, 20000.',
             ),
             currencies.map(c => field(c, presets[c])),
           ),
@@ -2601,6 +2811,15 @@ const views = {
           { class: 'check' },
           traderStatsVisible,
           ' Show "Win rate · trades" on the trader card',
+        ),
+        h(
+          'div',
+          { class: 'cols' },
+          field(
+            "Win rate shown (%). Empty: the user's own trades today",
+            winRate,
+          ),
+          field("Trades shown. Empty: the user's own trades today", tradeCount),
         ),
         error,
         h('button', { class: 'primary' }, 'Save settings'),

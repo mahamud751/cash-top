@@ -29,6 +29,7 @@ import { minute, simulatedCandles, timeframes } from './src/Candles';
 import { CandleChart, Chart, Icon, IconName } from './src/Visuals';
 import { SignIn } from './src/SignIn';
 import { DashboardOverview } from './src/DashboardOverview';
+import { LearnScreen, learnCards } from './src/Learn';
 import { LiveChat, LiveChatButton } from './src/LiveChat';
 import { DepositPage } from './src/DepositPage';
 import { clearSession, loadSession, saveSession } from './src/Session';
@@ -381,7 +382,12 @@ function Row({
       : e.kind === 'adjustment'
       ? 'activity'
       : e.kind;
-  const name = e.kind === 'deposit' ? depositTitle(currency) : title(e.kind);
+  const name =
+    e.kind === 'deposit'
+      ? depositTitle(currency)
+      : e.referral
+      ? t('entry.referral')
+      : title(e.kind);
   return (
     <View style={s.row}>
       <View style={[s.iconBox, icon !== 'activity' && s[icon]]}>
@@ -1047,6 +1053,10 @@ function AdminSettings({
   const [draft, setDraft] = useState<Settings | null>(null);
   const current = draft ?? settings;
   const [presets, setPresets] = useState<Partial<Record<Currency, string>>>({});
+  // The trader card's win rate and trades as typed; empty is automatic.
+  const [stats, setStats] = useState<{ winRate?: string; trades?: string }>({});
+  const statText = (key: 'winRate' | 'trades') =>
+    stats[key] ?? String(current.traderStats?.[key] ?? '');
   const [base, setBase] = useState<Settings | null>(null);
   function beginEdit() {
     if (!base) setBase(settings);
@@ -1066,8 +1076,9 @@ function AdminSettings({
     if (
       currencies.some(
         code =>
-          amounts[code].length !== 4 ||
-          new Set(amounts[code]).size !== 4 ||
+          amounts[code].length < 1 ||
+          amounts[code].length > 8 ||
+          new Set(amounts[code]).size !== amounts[code].length ||
           amounts[code].some(
             value => !Number.isSafeInteger(value) || value <= 0,
           ),
@@ -1076,11 +1087,25 @@ function AdminSettings({
       setValidation(t('admin.presetsInvalid'));
       return;
     }
+    const whole = (text: string, max: number) =>
+      !text.trim()
+        ? null
+        : /^\d+$/.test(text.trim()) && Number(text) <= max
+        ? Number(text)
+        : NaN;
+    const traderStats = {
+      winRate: whole(statText('winRate'), 100),
+      trades: whole(statText('trades'), 1000000),
+    };
+    if (Number.isNaN(traderStats.winRate) || Number.isNaN(traderStats.trades)) {
+      setValidation(t('admin.statsInvalid'));
+      return;
+    }
     setValidation('');
     mutate(
       '/admin/settings',
       {
-        settings: { ...current, presets: amounts },
+        settings: { ...current, presets: amounts, traderStats },
         previousSettings: base ?? settings,
       },
       reset,
@@ -1090,6 +1115,7 @@ function AdminSettings({
   function reset() {
     setDraft(null);
     setPresets({});
+    setStats({});
     setBase(null);
     setValidation('');
   }
@@ -1164,6 +1190,28 @@ function AdminSettings({
           onValueChange={traderStatsVisible => update({ traderStatsVisible })}
         />
       </View>
+      <Text style={s.small}>{t('admin.statsNote')}</Text>
+      {(['winRate', 'trades'] as const).map(key => (
+        <View key={key}>
+          <Text style={s.small}>
+            {t(key === 'winRate' ? 'admin.statsWinRate' : 'admin.statsTrades')}
+          </Text>
+          <TextInput
+            accessibilityLabel={t(
+              key === 'winRate' ? 'admin.statsWinRate' : 'admin.statsTrades',
+            )}
+            value={statText(key)}
+            onChangeText={value => {
+              beginEdit();
+              setStats({ ...stats, [key]: value });
+            }}
+            placeholder={t('admin.statsAuto')}
+            keyboardType="number-pad"
+            editable={!busy}
+            style={s.input}
+          />
+        </View>
+      ))}
       <Text style={s.bold}>{t('admin.presets')}</Text>
       <Text style={s.small}>{t('admin.presetsNote')}</Text>
       {currencies.map(code => (
@@ -1466,7 +1514,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
   useLanguage();
   const insets = useSafeAreaInsets();
   const [panel, setPanel] = useState<
-    'menu' | 'currency' | 'notifications' | null
+    'menu' | 'learn' | 'currency' | 'notifications' | null
   >(null);
   const screenName = (name: Tab) => t(`tab.${name}`);
   const [chatOpen, setChatOpen] = useState(false);
@@ -1690,16 +1738,33 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
       },
     );
   }
-  function submitWithdraw(p: number) {
+  function submitWithdraw(
+    p: number,
+    _orderId: string,
+    payTo?: { method: string; account: string },
+  ) {
     if (action !== 'withdraw' || !wallet || actionCurrency.current !== currency)
       return;
-    const details = JSON.stringify(['withdraw', currency, p, wallet.rate]);
+    const details = JSON.stringify([
+      'withdraw',
+      currency,
+      p,
+      wallet.rate,
+      payTo?.method,
+      payTo?.account,
+    ]);
     if (submission.current.details !== details) {
       submission.current = { details, token: newToken() };
     }
     mutate(
       '/withdraw',
-      { amount: p, rate: wallet.rate, requestId: submission.current.token },
+      {
+        amount: p,
+        rate: wallet.rate,
+        method: payTo?.method,
+        account: payTo?.account,
+        requestId: submission.current.token,
+      },
       () => {
         setAction(null);
         Alert.alert(t('alert.withdrawTitle'), t('alert.withdrawBody'));
@@ -2148,120 +2213,140 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
         animationType="fade"
         onRequestClose={() => setPanel(null)}
       >
-        <SafeAreaView style={s.menuOverlay}>
-          <Pressable
-            style={S.absoluteFill}
-            accessibilityRole="button"
-            accessibilityLabel={t('a11y.closePanel')}
-            onPress={() => setPanel(null)}
+        {panel === 'learn' ? (
+          <LearnScreen
+            learn={wallet?.learn}
+            mediaUrl={path => (path.startsWith('/media/') ? api + path : path)}
+            onClose={() => setPanel(null)}
           />
-          <View style={panel === 'menu' ? s.drawer : s.popover}>
-            <View style={s.between}>
-              <Text style={s.section}>
-                {panel === 'menu'
-                  ? settings.name
-                  : panel === 'currency'
-                  ? t('panel.currency')
-                  : t('panel.notifications')}
-              </Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={t('a11y.close')}
-                style={s.dismiss}
-                onPress={() => setPanel(null)}
-              >
-                <Icon name="close" size={18} />
-              </Pressable>
-            </View>
-            {panel === 'menu' && (
-              <>
-                {tabs.map(item => (
-                  <Pressable
-                    key={item}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: item === tab }}
-                    onPress={() => {
-                      move(item);
-                      setPanel(null);
-                    }}
-                    style={[s.drawerItem, item === tab && s.currentItem]}
-                  >
-                    <Icon name={nav[item]} color="#216571" />
-                    <Text style={s.bold}>{screenName(item)}</Text>
-                  </Pressable>
-                ))}
-                <View style={s.drawerLanguage}>
-                  <View style={s.languageTitle}>
-                    <Icon name="globe" color="#216571" />
-                    <Text style={s.bold}>{t('menu.language')}</Text>
-                  </View>
-                  <LanguageChoices />
-                </View>
+        ) : (
+          <SafeAreaView style={s.menuOverlay}>
+            <Pressable
+              style={S.absoluteFill}
+              accessibilityRole="button"
+              accessibilityLabel={t('a11y.closePanel')}
+              onPress={() => setPanel(null)}
+            />
+            <View style={panel === 'menu' ? s.drawer : s.popover}>
+              <View style={s.between}>
+                <Text style={s.section}>
+                  {panel === 'menu'
+                    ? settings.name
+                    : panel === 'currency'
+                    ? t('panel.currency')
+                    : t('panel.notifications')}
+                </Text>
                 <Pressable
                   accessibilityRole="button"
-                  onPress={() => {
-                    setPanel(null);
-                    onSignOut();
-                  }}
-                  style={s.drawerItem}
+                  accessibilityLabel={t('a11y.close')}
+                  style={s.dismiss}
+                  onPress={() => setPanel(null)}
                 >
-                  <Text style={s.link}>{t('menu.signOut')}</Text>
+                  <Icon name="close" size={18} />
                 </Pressable>
-              </>
-            )}
-            {panel === 'currency' && (
-              <CurrencyChoices
-                value={currency}
-                disabled={busy}
-                onChange={code => {
-                  changeCurrency(code);
-                  setPanel(null);
-                }}
-              />
-            )}
-            {panel === 'notifications' && (
-              <ScrollView>
-                {!!wallet?.notices?.length && (
-                  <View style={s.noticeList}>
-                    <Text style={s.noticeHeading}>
-                      {t('notifications.announcements')}
-                    </Text>
-                    {wallet.notices.map(n => (
-                      <View key={n.id} style={s.notice}>
-                        <View style={s.noticeIcon}>
-                          <Icon name="bell" color={accent} size={18} />
-                        </View>
-                        <View style={s.grow}>
-                          <Text style={s.bold}>{n.title}</Text>
-                          <Text style={s.body}>{n.body}</Text>
-                          <Text style={s.small}>
-                            {day(n.time)} · {clock(n.time)}
-                          </Text>
-                        </View>
-                      </View>
-                    ))}
-                    <Text style={s.noticeHeading}>
-                      {t('notifications.activity')}
-                    </Text>
+              </View>
+              {panel === 'menu' && (
+                <>
+                  {tabs.map(item => (
+                    <Pressable
+                      key={item}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: item === tab }}
+                      onPress={() => {
+                        move(item);
+                        setPanel(null);
+                      }}
+                      style={[s.drawerItem, item === tab && s.currentItem]}
+                    >
+                      <Icon name={nav[item]} color="#216571" />
+                      <Text style={s.bold}>{screenName(item)}</Text>
+                    </Pressable>
+                  ))}
+                  {learnCards(wallet?.learn).length > 0 && (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => setPanel('learn')}
+                      style={s.drawerItem}
+                    >
+                      <Icon name="book" color="#216571" />
+                      <Text style={s.bold}>
+                        {wallet?.learn?.heading || t('menu.learn')}
+                      </Text>
+                    </Pressable>
+                  )}
+                  <View style={s.drawerLanguage}>
+                    <View style={s.languageTitle}>
+                      <Icon name="globe" color="#216571" />
+                      <Text style={s.bold}>{t('menu.language')}</Text>
+                    </View>
+                    <LanguageChoices />
                   </View>
-                )}
-                {wallet && (wallet.currency ?? 'BDT') === currency ? (
-                  wallet.events.length ? (
-                    wallet.events
-                      .slice(0, 10)
-                      .map(e => (
-                        <Row key={e.id} e={e} currency={currency} showTime />
-                      ))
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setPanel(null);
+                      onSignOut();
+                    }}
+                    style={s.drawerItem}
+                  >
+                    <Text style={s.link}>{t('menu.signOut')}</Text>
+                  </Pressable>
+                </>
+              )}
+              {panel === 'currency' && (
+                <CurrencyChoices
+                  value={currency}
+                  disabled={busy}
+                  onChange={code => {
+                    changeCurrency(code);
+                    setPanel(null);
+                  }}
+                />
+              )}
+              {panel === 'notifications' && (
+                <ScrollView>
+                  {!!wallet?.notices?.length && (
+                    <View style={s.noticeList}>
+                      <Text style={s.noticeHeading}>
+                        {t('notifications.announcements')}
+                      </Text>
+                      {wallet.notices.map(n => (
+                        <View key={n.id} style={s.notice}>
+                          <View style={s.noticeIcon}>
+                            <Icon name="bell" color={accent} size={18} />
+                          </View>
+                          <View style={s.grow}>
+                            <Text style={s.bold}>{n.title}</Text>
+                            <Text style={s.body}>{n.body}</Text>
+                            <Text style={s.small}>
+                              {day(n.time)} · {clock(n.time)}
+                            </Text>
+                          </View>
+                        </View>
+                      ))}
+                      <Text style={s.noticeHeading}>
+                        {t('notifications.activity')}
+                      </Text>
+                    </View>
+                  )}
+                  {wallet && (wallet.currency ?? 'BDT') === currency ? (
+                    wallet.events.length ? (
+                      wallet.events
+                        .slice(0, 10)
+                        .map(e => (
+                          <Row key={e.id} e={e} currency={currency} showTime />
+                        ))
+                    ) : (
+                      <Empty text={t('notifications.empty', { currency })} />
+                    )
                   ) : (
-                    <Empty text={t('notifications.empty', { currency })} />
-                  )
-                ) : (
-                  <Text style={s.body}>{problem || t('loading')}</Text>
-                )}
-              </ScrollView>
-            )}
-          </View>
-        </SafeAreaView>
+                    <Text style={s.body}>{problem || t('loading')}</Text>
+                  )}
+                </ScrollView>
+              )}
+            </View>
+          </SafeAreaView>
+        )}
       </Modal>
       <LiveChat
         visible={chatOpen}

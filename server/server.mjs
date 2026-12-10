@@ -38,6 +38,11 @@ import {
   validateLoginPage,
 } from './login-page.mjs';
 import { createLearn, learnOwner, validateLearn } from './learn.mjs';
+import {
+  createReferral,
+  dailyCommission,
+  validateReferralSettings,
+} from './referral.mjs';
 
 const db = new DatabaseSync(process.env.CASH_DB || 'server/cash.sqlite');
 const pin = process.env.CASH_ADMIN_PIN || randomBytes(6).toString('hex');
@@ -118,6 +123,7 @@ const notices = createNotices(db);
 const paymentPages = createPaymentPages(db);
 const loginPage = createLoginPage(db);
 const learn = createLearn(db);
+const referral = createReferral(db);
 const rateDay = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Dhaka',
   year: 'numeric',
@@ -378,7 +384,145 @@ function state(currency, user) {
   };
 }
 
+// A referrer's team: referred accounts, how many have deposited, and their
+// total deposits in USDT minor units.
+function teamOf(referrerId, fx) {
+  const referred = referral.referredOf(referrerId);
+  let active = 0;
+  let deposit = 0;
+  for (const id of referred) {
+    const total = walletTotals(readUserEvents.all(id), 'USDT', fx).deposit;
+    if (total > 0) {
+      active++;
+      deposit += total;
+    }
+  }
+  return { invited: referred.length, active, deposit };
+}
+// Pays a referrer commission as USDT income in their wallet. Call inside a
+// transaction; the payout key makes a second payment impossible.
+function payReferral({
+  key,
+  kind,
+  referrerId,
+  referredId,
+  amount,
+  base,
+  count,
+  note,
+  time,
+}) {
+  const event = insertEvent.run(
+    'income',
+    amount,
+    0,
+    0,
+    'completed',
+    time,
+    'USDT',
+    note,
+    null,
+    referrerId,
+  );
+  referral.record({
+    key,
+    kind,
+    referrerId,
+    referredId,
+    eventId: Number(event.lastInsertRowid),
+    amount,
+    base,
+    count,
+    time,
+  });
+}
+// What the app shows about the user's referrals, in the chosen currency.
+function referralSummary(wallet) {
+  const fx = readFx();
+  const settings = referral.read();
+  const team = teamOf(wallet.userId, fx);
+  const ids = new Set(referral.payoutsOf(wallet.userId).map(p => p.event_id));
+  // Commission entries, less any the admin reversed.
+  const earned = wallet.events
+    .filter(e => ids.has(e.id) || ids.has(e.reverses))
+    .reduce((sum, e) => sum + e.amount, 0);
+  return {
+    ids,
+    summary: {
+      invited: team.invited,
+      active: team.active,
+      teamDeposit: convert(team.deposit, 'USDT', wallet.currency, fx),
+      earned,
+      depositBonus: convert(settings.depositBonus, 'USDT', wallet.currency, fx),
+      depositMode: settings.depositMode,
+      dailyMin: settings.dailyMin,
+      dailyRate: settings.dailyRate,
+    },
+  };
+}
+
+// Daily referral commission: once per Dhaka day, every referrer with enough
+// referred users who deposited earns the daily rate of their total deposits.
+function payDailyReferrals(now = Date.now()) {
+  const settings = referral.read();
+  if (!settings.dailyRate || db.isTransaction) return null;
+  const day = rateDay.format(now);
+  const fx = readFx();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    let paidTo = 0;
+    let total = 0;
+    for (const referrerId of referral.referrers()) {
+      const key = `daily:${referrerId}:${day}`;
+      if (referral.isPaid(key)) continue;
+      const team = teamOf(referrerId, fx);
+      if (team.active < settings.dailyMin) continue;
+      const amount = dailyCommission(team.deposit, settings.dailyRate);
+      if (!amount) continue;
+      payReferral({
+        key,
+        kind: 'daily',
+        referrerId,
+        amount,
+        base: team.deposit,
+        count: team.active,
+        note: `Referral daily commission ${day}: ${
+          settings.dailyRate / 100
+        }% of ${plainAmount(team.deposit, 'USDT')} USDT team deposits (${
+          team.active
+        } users)`,
+        time: now,
+      });
+      paidTo++;
+      total += amount;
+    }
+    if (paidTo)
+      addAudit.run(
+        now,
+        'Referral daily commission paid',
+        'USDT',
+        `${day}: ${paidTo} referrers at ${
+          settings.dailyRate / 100
+        }%, total ${plainAmount(total, 'USDT')} USDT`,
+      );
+    db.exec('COMMIT');
+    return { paidTo, total };
+  } catch (error) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    console.error('Daily referral commission failed:', error.message);
+    return null;
+  }
+}
+
 function walletResponse(wallet, admin) {
+  const { ids, summary } = referralSummary(wallet);
+  wallet = {
+    ...wallet,
+    referral: summary,
+    events: wallet.events.map(e =>
+      ids.has(e.id) || ids.has(e.reverses) ? { ...e, referral: true } : e,
+    ),
+  };
   if (admin) {
     const { pending } = db
       .prepare(
@@ -437,6 +581,17 @@ const readReferrals = db.prepare(`
   LEFT JOIN users r ON r.id = u.referred_by
   WHERE u.referral <> '' AND u.deleted = 0
   ORDER BY u.id DESC`);
+// Each referrer's team and the commission paid to them, in USDT.
+function referralTeams(fx) {
+  const earned = new Map(
+    referral.earnedByReferrer().map(r => [r.referrerId, r.earned]),
+  );
+  return referral.referrers().map(referrerId => ({
+    referrerId,
+    ...teamOf(referrerId, fx),
+    earned: earned.get(referrerId) ?? 0,
+  }));
+}
 function overview(actor) {
   const can = permission => !actor || actor.permissions.includes(permission);
   const pending = can('withdrawals') ? readPending.all('withdraw') : [];
@@ -469,6 +624,10 @@ function overview(actor) {
     managers: actor ? undefined : management.list(),
     support: can('support') ? support.list() : [],
     referrals: can('users') ? readReferrals.all() : undefined,
+    referralSettings:
+      can('users') || can('settings') ? referral.read() : undefined,
+    referralPayouts: can('users') ? referral.list() : undefined,
+    referralTeams: can('users') ? referralTeams(fx) : undefined,
     chats: can('support') ? chat.conversations() : [],
     chatAuto: can('support') ? chat.autoSettings() : undefined,
     notices: can('notifications') ? notices.list() : [],
@@ -972,6 +1131,24 @@ const server = http.createServer(async (req, res) => {
       );
       return respond(res, 200, { learn: learn.read() });
     }
+    if (route === '/admin/referral') {
+      const before = referral.read();
+      const settings = validateReferralSettings(data.referral);
+      referral.write(settings);
+      const changes = Object.keys(settings)
+        .filter(key => settings[key] !== before[key])
+        .map(key => `${key}: ${before[key]} → ${settings[key]}`);
+      if (changes.length)
+        addAudit.run(
+          Date.now(),
+          'Referral commission changed',
+          'USDT',
+          changes.join('; ') + (actor ? ` · by ${actor.email}` : ''),
+        );
+      // A newly set daily rate starts paying today.
+      payDailyReferrals();
+      return respond(res, 200, { referralSettings: referral.read() });
+    }
     if (route === '/admin/login-page/upload') {
       // Stores a logo; the console puts its address in the page before saving.
       let url = '';
@@ -1075,6 +1252,9 @@ const server = http.createServer(async (req, res) => {
       ...(route === '/admin/trader' ? [data.trader] : []),
       ...(route === '/deposit' && data.orderId !== undefined
         ? [data.orderId]
+        : []),
+      ...(route === '/withdraw' && data.account !== undefined
+        ? [data.method, data.account]
         : []),
       ...(route === '/admin/rate' && data.apply ? ['apply'] : []),
     ]);
@@ -1187,18 +1367,43 @@ const server = http.createServer(async (req, res) => {
         });
       } else {
         // The commission is taken from the amount; the user receives the rest.
-        const rate = paymentPages.read('withdraw').commission ?? 0;
+        const page = paymentPages.read('withdraw');
+        const rate = page.commission ?? 0;
         const fee = commissionOf(amount, rate);
+        // Where to send the money. Older apps send no account; the new
+        // withdraw page always does, with one of the page's payment methods
+        // when the admin has listed any.
+        const account =
+          data.account === undefined ? '' : String(data.account).trim();
+        requireValue(
+          data.account === undefined ||
+            (typeof data.account === 'string' &&
+              account.length > 0 &&
+              account.length <= 80),
+          'Enter the account number to receive the money',
+        );
+        const method =
+          typeof data.method === 'string' ? data.method.trim() : '';
+        requireValue(
+          data.account === undefined ||
+            (page.methods.length === 0 && !method) ||
+            page.methods.some(m => m.name === method),
+          'Choose how you want to receive the money',
+        );
+        const payTo = account
+          ? `Pay to: ${method ? `${method} ` : ''}${account}`
+          : '';
+        const fees = rate
+          ? `Commission ${rate / 100}%: ${plainAmount(
+              fee,
+              currency,
+            )} ${currency} · Pay out: ${plainAmount(
+              amount - fee,
+              currency,
+            )} ${currency}`
+          : '';
         record('withdraw', amount, 'pending', {
-          note: rate
-            ? `Commission ${rate / 100}%: ${plainAmount(
-                fee,
-                currency,
-              )} ${currency} · Pay out: ${plainAmount(
-                amount - fee,
-                currency,
-              )} ${currency}`
-            : '',
+          note: [payTo, fees].filter(Boolean).join(' · '),
         });
       }
     } else if (route === '/admin/rate') {
@@ -1306,6 +1511,39 @@ const server = http.createServer(async (req, res) => {
         (entry.kind === 'deposit' ? 'Deposit ' : 'Withdrawal ') + data.status,
         `Transaction #${data.id}`,
       );
+      const owed =
+        entry.kind === 'deposit' &&
+        data.status === 'approved' &&
+        referral.depositCommission(user.id, data.id);
+      if (owed) {
+        payReferral({
+          key: `deposit:${data.id}`,
+          kind: 'deposit',
+          referrerId: owed.referrer.id,
+          referredId: user.id,
+          amount: owed.amount,
+          // The deposit, in USDT like the commission.
+          base: convert(
+            entry.original.amount,
+            entry.original.currency,
+            'USDT',
+            readFx(),
+          ),
+          note: `Referral commission: deposit #${data.id} by ${
+            user.name || `User #${user.id}`
+          }`,
+          time,
+        });
+        addAudit.run(
+          time,
+          'Referral commission paid',
+          'USDT',
+          `User #${owed.referrer.id}: ${plainAmount(
+            owed.amount,
+            'USDT',
+          )} USDT for deposit #${data.id} of User #${user.id}`,
+        );
+      }
     } else if (route === '/admin/balance') {
       // Sets one wallet total to an exact value with a single entry of the
       // matching kind. The change is worked out from the current totals, so a
@@ -1400,6 +1638,10 @@ const server = http.createServer(async (req, res) => {
     respond(res, e.status ?? 400, { error: e.message });
   }
 });
+// Daily referral commission is checked every 10 minutes and paid once per
+// Dhaka day, starting at the first check after midnight.
+payDailyReferrals();
+setInterval(() => payDailyReferrals(), 10 * 60000).unref();
 server.listen(port, '127.0.0.1', () =>
   console.log(
     'Cash demo on port',

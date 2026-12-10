@@ -77,6 +77,7 @@ const routePermissions = {
   '/admin/login-page': 'settings',
   '/admin/login-page/upload': 'settings',
   '/admin/learn': 'settings',
+  '/admin/referral': 'settings',
   '/admin/learn/upload': 'settings',
   '/admin/support': 'support',
   '/admin/chats': 'support',

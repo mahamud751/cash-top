@@ -1,5 +1,7 @@
 export const currencies = ['BDT', 'USDT', 'INR'];
 export const actions = ['deposit', 'withdraw', 'trade'];
+// How many deposit amount buttons each currency can have.
+export const maxPresets = 8;
 export const defaultSettings = {
   name: 'Cash',
   currency: 'USDT',
@@ -8,6 +10,8 @@ export const defaultSettings = {
   traderVisible: true,
   // The "Win rate · trades" line on the trader card.
   traderStatsVisible: true,
+  // Numbers for that line set by the admin; null shows the user's own trades.
+  traderStats: { winRate: null, trades: null },
   // Title of the trading desk chart; '' keeps the app's own title.
   chartTitle: '',
   presets: {
@@ -41,12 +45,13 @@ export function validateSettings(settings, previous = defaultSettings) {
       const amounts = presets?.[code];
       return (
         Array.isArray(amounts) &&
-        amounts.length === 4 &&
-        new Set(amounts).size === 4 &&
+        amounts.length >= 1 &&
+        amounts.length <= maxPresets &&
+        new Set(amounts).size === amounts.length &&
         amounts.every(value => Number.isSafeInteger(value) && value > 0)
       );
     }),
-    'Enter four distinct, positive deposit presets for each currency',
+    `Enter 1 to ${maxPresets} different, positive deposit presets for each currency`,
   );
   const notes = settings?.instructions ?? previous.instructions;
   requireValue(
@@ -68,6 +73,24 @@ export function validateSettings(settings, previous = defaultSettings) {
     typeof traderStatsVisible === 'boolean',
     'Choose whether to show the win rate',
   );
+  const stats = {
+    ...defaultSettings.traderStats,
+    ...(settings?.traderStats ?? previous.traderStats),
+  };
+  requireValue(
+    stats.winRate === null ||
+      (Number.isInteger(stats.winRate) &&
+        stats.winRate >= 0 &&
+        stats.winRate <= 100),
+    'Enter a win rate from 0 to 100, or leave it empty',
+  );
+  requireValue(
+    stats.trades === null ||
+      (Number.isSafeInteger(stats.trades) &&
+        stats.trades >= 0 &&
+        stats.trades <= 1000000),
+    'Enter a number of trades from 0 to 1,000,000, or leave it empty',
+  );
   const chartTitle = settings?.chartTitle ?? previous.chartTitle ?? '';
   requireValue(
     typeof chartTitle === 'string' && chartTitle.length <= 40,
@@ -85,6 +108,7 @@ export function validateSettings(settings, previous = defaultSettings) {
     },
     traderVisible,
     traderStatsVisible,
+    traderStats: { winRate: stats.winRate, trades: stats.trades },
     chartTitle: chartTitle.trim(),
     presets: Object.fromEntries(currencies.map(code => [code, presets[code]])),
   };

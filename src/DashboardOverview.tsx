@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CardGradient, Icon, IncomeWave } from './Visuals';
-import { LearnSection } from './Learn';
+import { ReferralCard } from './Referral';
 import { money, type Wallet, type Currency } from './Wallet';
 import { digits, t, useLanguage } from './i18n';
 
@@ -109,6 +109,13 @@ export function DashboardOverview({
     url?.startsWith('/media/') ? apiBase + url : url;
   const deskName = trader?.name || wallet.settings?.name || t('home.desk');
   const wins = settled.filter(e => e.amount > 0).length;
+  // The admin can set the numbers on the trader card; otherwise they are the
+  // user's own trades.
+  const fixed = wallet.settings?.traderStats;
+  const winRate =
+    fixed?.winRate ??
+    (settled.length ? Math.round((wins * 100) / settled.length) : null);
+  const tradeCount = fixed?.trades ?? settled.length;
   const shown = (n: number) => (hidden ? '••••' : amount(n, currency));
   return (
     <>
@@ -233,14 +240,11 @@ export function DashboardOverview({
           {wallet.settings?.traderStatsVisible !== false && (
             <Text maxFontSizeMultiplier={1.3} style={d.result}>
               {t('home.success')}{' '}
-              {settled.length
-                ? digits(Math.round((wins * 100) / settled.length)) + '%'
-                : '—'}{' '}
-              ·{' '}
+              {winRate !== null ? digits(winRate) + '%' : '—'} ·{' '}
               {wallet.settings?.features.trade === false
                 ? t('home.tradingOff')
-                : t(settled.length === 1 ? 'home.trade' : 'home.trades', {
-                    count: settled.length,
+                : t(tradeCount === 1 ? 'home.trade' : 'home.trades', {
+                    count: tradeCount,
                   })}
             </Text>
           )}
@@ -289,9 +293,10 @@ export function DashboardOverview({
           )}
         </View>
       </View>
-      <LearnSection
-        learn={wallet.learn}
-        mediaUrl={path => photoUri(path) ?? path}
+      <ReferralCard
+        referral={wallet.referral}
+        referCode={wallet.referCode}
+        format={n => (hidden ? '••••' : amount(n, currency))}
       />
     </>
   );

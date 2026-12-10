@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   Image,
-  Modal,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -37,109 +36,98 @@ function Picture({ uri, style }: { uri: string; style: object }) {
   );
 }
 
-// The dashboard's LEARN section: the admin's cards, each opening a page with
-// its picture, title and text. Hidden when the admin has written no cards.
-export function LearnSection({
+/** The admin's Learn cards that have a title. */
+export function learnCards(learn?: Learn) {
+  return learn?.cards.filter(card => card.title) ?? [];
+}
+
+// The menu's Learn page: the admin's cards, each opening a page with its
+// picture, title and text. Back from a card returns to the list.
+export function LearnScreen({
   learn,
   mediaUrl,
+  onClose,
 }: {
   learn?: Learn;
   /** Turns a served path such as /media/… into a full URL. */
   mediaUrl: (path: string) => string;
+  onClose: () => void;
 }) {
   const [open, setOpen] = useState<LearnCard | null>(null);
-  const cards = learn?.cards.filter(card => card.title) ?? [];
-  if (!cards.length) return null;
+  const cards = learnCards(learn);
   const uri = (path: string) => (path ? mediaUrl(path) : '');
+  const heading = learn?.heading || t('menu.learn');
   return (
-    <View style={l.section}>
-      <Text maxFontSizeMultiplier={1.3} style={l.heading}>
-        {learn?.heading || 'LEARN'}
-      </Text>
-      {cards.map((card, i) => (
+    <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={l.page}>
+      <View style={l.header}>
         <Pressable
-          key={i}
           accessibilityRole="button"
-          accessibilityLabel={card.title}
-          onPress={() => setOpen(card)}
-          style={({ pressed }) => [l.card, pressed && l.pressed]}
+          accessibilityLabel={open ? t('a11y.back') : t('a11y.close')}
+          onPress={() => (open ? setOpen(null) : onClose())}
+          style={l.back}
         >
-          <Picture uri={uri(card.image)} style={l.thumb} />
-          <View style={l.cardText}>
-            <Text numberOfLines={2} maxFontSizeMultiplier={1.3} style={l.title}>
-              {card.title}
-            </Text>
-            {!!card.summary && (
-              <Text
-                numberOfLines={3}
-                maxFontSizeMultiplier={1.3}
-                style={l.summary}
-              >
-                {card.summary}
-              </Text>
-            )}
-          </View>
-          <Icon name="chevron" size={18} color={teal} />
+          <Icon name={open ? 'back' : 'close'} color={navy} size={20} />
         </Pressable>
-      ))}
-      <Modal
-        visible={!!open}
-        animationType="slide"
-        onRequestClose={() => setOpen(null)}
-      >
-        <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={l.page}>
-          <View style={l.header}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t('a11y.close')}
-              onPress={() => setOpen(null)}
-              style={l.back}
-            >
-              <Icon name="close" color={navy} size={20} />
-            </Pressable>
-            <Text numberOfLines={1} style={l.headerTitle}>
-              {learn?.heading || 'LEARN'}
+        <Text numberOfLines={1} style={l.headerTitle}>
+          {heading}
+        </Text>
+      </View>
+      {open ? (
+        <ScrollView contentContainerStyle={l.content}>
+          {!!open.image && <Picture uri={uri(open.image)} style={l.hero} />}
+          <Text selectable style={l.pageTitle}>
+            {open.title}
+          </Text>
+          {!!open.summary && (
+            <Text selectable style={l.pageSummary}>
+              {open.summary}
             </Text>
-          </View>
-          {open && (
-            <ScrollView contentContainerStyle={l.content}>
-              {!!open.image && <Picture uri={uri(open.image)} style={l.hero} />}
-              <Text selectable style={l.pageTitle}>
-                {open.title}
-              </Text>
-              {!!open.summary && (
-                <Text selectable style={l.pageSummary}>
-                  {open.summary}
-                </Text>
-              )}
-              {!!open.body && (
-                <Text selectable style={l.body}>
-                  {open.body}
-                </Text>
-              )}
-            </ScrollView>
           )}
-        </SafeAreaView>
-      </Modal>
-    </View>
+          {!!open.body && (
+            <Text selectable style={l.body}>
+              {open.body}
+            </Text>
+          )}
+        </ScrollView>
+      ) : (
+        <ScrollView contentContainerStyle={l.content}>
+          {cards.map((card, i) => (
+            <Pressable
+              key={i}
+              accessibilityRole="button"
+              accessibilityLabel={card.title}
+              onPress={() => setOpen(card)}
+              style={({ pressed }) => [l.card, pressed && l.pressed]}
+            >
+              <Picture uri={uri(card.image)} style={l.thumb} />
+              <View style={l.cardText}>
+                <Text
+                  numberOfLines={2}
+                  maxFontSizeMultiplier={1.3}
+                  style={l.title}
+                >
+                  {card.title}
+                </Text>
+                {!!card.summary && (
+                  <Text
+                    numberOfLines={3}
+                    maxFontSizeMultiplier={1.3}
+                    style={l.summary}
+                  >
+                    {card.summary}
+                  </Text>
+                )}
+              </View>
+              <Icon name="chevron" size={18} color={teal} />
+            </Pressable>
+          ))}
+        </ScrollView>
+      )}
+    </SafeAreaView>
   );
 }
 
 const l = StyleSheet.create({
-  section: {
-    backgroundColor: '#f4f7fa',
-    borderColor: '#c3d4e2',
-    borderWidth: 1,
-    borderRadius: 24,
-    padding: 16,
-    gap: 10,
-  },
-  heading: {
-    color: navy,
-    fontSize: 18,
-    fontWeight: '800',
-    letterSpacing: 1,
-  },
   card: {
     flexDirection: 'row',
     alignItems: 'center',

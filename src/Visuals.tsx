@@ -45,6 +45,7 @@ const paths = {
   withdraw: 'M12 16V3m-5 5 5-5 5 5 M4 16v5h16v-5',
   up: 'M5 17 17 5M7 5h10v10',
   chevron: 'm9 5 7 7-7 7',
+  back: 'm15 5-7 7 7 7',
   wallet: 'M3 6h17v14H3z M3 6l14-4v4m-3 6h6v4h-6z',
   close: 'M5 5l14 14M19 5 5 19',
   book: 'M2 4h7a3 3 0 0 1 3 3v14a2 2 0 0 0-2-2H2z M22 4h-7a3 3 0 0 0-3 3v14a2 2 0 0 1 2-2h8z',
