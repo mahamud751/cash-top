@@ -2816,10 +2816,10 @@ const views = {
           'div',
           { class: 'cols' },
           field(
-            "Win rate shown (%). Empty: the user's own trades today",
+            "Win rate shown (%). Empty: counted from the user's own trades",
             winRate,
           ),
-          field("Trades shown. Empty: the user's own trades today", tradeCount),
+          field("Trades shown. Empty: counted from the user's own trades", tradeCount),
         ),
         error,
         h('button', { class: 'primary' }, 'Save settings'),

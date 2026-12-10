@@ -50,7 +50,7 @@ const en = {
   'admin.traderVisible': 'Show dashboard trader card',
   'admin.traderStatsVisible': 'Show win rate on trader card',
   'admin.statsNote':
-    'Numbers on the trader card. Leave empty to show the own trades of the user today.',
+    'Numbers on the trader card. Leave empty to count the user\'s own trades.',
   'admin.statsWinRate': 'Win rate (%)',
   'admin.statsTrades': 'Trades',
   'admin.statsAuto': 'Automatic',
@@ -447,7 +447,7 @@ const bn: Record<Key, string> = {
   'admin.traderVisible': 'ড্যাশবোর্ডে ট্রেডারের কার্ড দেখান',
   'admin.traderStatsVisible': 'ট্রেডারের কার্ডে উইন রেট দেখান',
   'admin.statsNote':
-    'ট্রেডারের কার্ডের সংখ্যা। খালি রাখলে ব্যবহারকারীর আজকের নিজের ট্রেড দেখাবে।',
+    'ট্রেডারের কার্ডের সংখ্যা। খালি রাখলে ব্যবহারকারীর নিজের ট্রেড থেকে গোনা হবে।',
   'admin.statsWinRate': 'উইন রেট (%)',
   'admin.statsTrades': 'ট্রেড সংখ্যা',
   'admin.statsAuto': 'স্বয়ংক্রিয়',
@@ -834,7 +834,7 @@ const hi: Record<Key, string> = {
   'admin.traderVisible': 'डैशबोर्ड पर ट्रेडर कार्ड दिखाएँ',
   'admin.traderStatsVisible': 'ट्रेडर कार्ड पर विन रेट दिखाएँ',
   'admin.statsNote':
-    'ट्रेडर कार्ड की संख्याएँ। खाली छोड़ें तो उपयोगकर्ता के आज के अपने ट्रेड दिखेंगे।',
+    'ट्रेडर कार्ड की संख्याएँ। खाली छोड़ें तो उपयोगकर्ता के अपने ट्रेड से गिना जाएगा।',
   'admin.statsWinRate': 'विन रेट (%)',
   'admin.statsTrades': 'ट्रेड संख्या',
   'admin.statsAuto': 'स्वचालित',
