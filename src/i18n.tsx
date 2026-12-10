@@ -49,6 +49,13 @@ const en = {
   'admin.instructions.withdraw': 'Withdrawal instructions',
   'admin.traderVisible': 'Show dashboard trader card',
   'admin.traderStatsVisible': 'Show win rate on trader card',
+  'admin.statsNote':
+    'Numbers on the trader card. Leave empty to show the own trades of the user today.',
+  'admin.statsWinRate': 'Win rate (%)',
+  'admin.statsTrades': 'Trades',
+  'admin.statsAuto': 'Automatic',
+  'admin.statsInvalid':
+    'Enter a win rate from 0 to 100 and a whole number of trades, or leave them empty.',
   'admin.rateLocked': 'The rate is locked until midnight in Dhaka.',
   'wallet.pendingWithdrawal': '{amount} reserved for withdrawal',
   'alert.depositBody': 'Your balance updates after admin approval.',
@@ -439,6 +446,13 @@ const bn: Record<Key, string> = {
   'admin.instructions.withdraw': 'উত্তোলনের নির্দেশনা',
   'admin.traderVisible': 'ড্যাশবোর্ডে ট্রেডারের কার্ড দেখান',
   'admin.traderStatsVisible': 'ট্রেডারের কার্ডে উইন রেট দেখান',
+  'admin.statsNote':
+    'ট্রেডারের কার্ডের সংখ্যা। খালি রাখলে ব্যবহারকারীর আজকের নিজের ট্রেড দেখাবে।',
+  'admin.statsWinRate': 'উইন রেট (%)',
+  'admin.statsTrades': 'ট্রেড সংখ্যা',
+  'admin.statsAuto': 'স্বয়ংক্রিয়',
+  'admin.statsInvalid':
+    '০ থেকে ১০০ এর মধ্যে উইন রেট আর পূর্ণ সংখ্যায় ট্রেড লিখুন, অথবা খালি রাখুন।',
   'admin.rateLocked': 'ঢাকায় মধ্যরাত পর্যন্ত রেট পরিবর্তন করা যাবে না।',
   'wallet.pendingWithdrawal': 'উত্তোলনের জন্য {amount} সংরক্ষিত',
   'alert.depositBody': 'অ্যাডমিন অনুমোদন করলে ব্যালেন্স আপডেট হবে।',
@@ -819,6 +833,13 @@ const hi: Record<Key, string> = {
   'admin.instructions.withdraw': 'निकासी के निर्देश',
   'admin.traderVisible': 'डैशबोर्ड पर ट्रेडर कार्ड दिखाएँ',
   'admin.traderStatsVisible': 'ट्रेडर कार्ड पर विन रेट दिखाएँ',
+  'admin.statsNote':
+    'ट्रेडर कार्ड की संख्याएँ। खाली छोड़ें तो उपयोगकर्ता के आज के अपने ट्रेड दिखेंगे।',
+  'admin.statsWinRate': 'विन रेट (%)',
+  'admin.statsTrades': 'ट्रेड संख्या',
+  'admin.statsAuto': 'स्वचालित',
+  'admin.statsInvalid':
+    '0 से 100 के बीच विन रेट और पूर्ण संख्या में ट्रेड लिखें, या खाली छोड़ें।',
   'admin.rateLocked': 'ढाका में आधी रात तक दर बदली नहीं जा सकती।',
   'wallet.pendingWithdrawal': 'निकासी के लिए {amount} आरक्षित',
   'alert.depositBody': 'एडमिन की मंज़ूरी के बाद बैलेंस अपडेट होगा।',

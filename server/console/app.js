@@ -2661,6 +2661,23 @@ const views = {
       type: 'checkbox',
       checked: s.traderStatsVisible !== false,
     });
+    // Empty keeps the user's own numbers in the app.
+    const winRate = h('input', {
+      value: s.traderStats?.winRate ?? '',
+      inputmode: 'numeric',
+      placeholder: 'Automatic',
+    });
+    const tradeCount = h('input', {
+      value: s.traderStats?.trades ?? '',
+      inputmode: 'numeric',
+      placeholder: 'Automatic',
+    });
+    const whole = (input, max) => {
+      const text = input.value.trim();
+      if (!text) return null;
+      if (!/^\d+$/.test(text) || Number(text) > max) return NaN;
+      return Number(text);
+    };
     const depositNote = h('textarea', {
       rows: 4,
       maxlength: 1000,
@@ -2699,6 +2716,16 @@ const views = {
           onsubmit: async e => {
             e.preventDefault();
             error.textContent = '';
+            const traderStats = {
+              winRate: whole(winRate, 100),
+              trades: whole(tradeCount, 1000000),
+            };
+            if (Number.isNaN(traderStats.winRate))
+              return (error.textContent =
+                'Enter a win rate from 0 to 100, or leave it empty.');
+            if (Number.isNaN(traderStats.trades))
+              return (error.textContent =
+                'Enter a whole number of trades, or leave it empty.');
             try {
               await call('/admin/settings', {
                 previousSettings: s,
@@ -2708,6 +2735,7 @@ const views = {
                   currency: code.value,
                   traderVisible: traderVisible.checked,
                   traderStatsVisible: traderStatsVisible.checked,
+                  traderStats,
                   chartTitle: chartTitle.value,
                   instructions: {
                     deposit: depositNote.value,
@@ -2783,6 +2811,15 @@ const views = {
           { class: 'check' },
           traderStatsVisible,
           ' Show "Win rate · trades" on the trader card',
+        ),
+        h(
+          'div',
+          { class: 'cols' },
+          field(
+            "Win rate shown (%). Empty: the user's own trades today",
+            winRate,
+          ),
+          field("Trades shown. Empty: the user's own trades today", tradeCount),
         ),
         error,
         h('button', { class: 'primary' }, 'Save settings'),

@@ -1053,6 +1053,10 @@ function AdminSettings({
   const [draft, setDraft] = useState<Settings | null>(null);
   const current = draft ?? settings;
   const [presets, setPresets] = useState<Partial<Record<Currency, string>>>({});
+  // The trader card's win rate and trades as typed; empty is automatic.
+  const [stats, setStats] = useState<{ winRate?: string; trades?: string }>({});
+  const statText = (key: 'winRate' | 'trades') =>
+    stats[key] ?? String(current.traderStats?.[key] ?? '');
   const [base, setBase] = useState<Settings | null>(null);
   function beginEdit() {
     if (!base) setBase(settings);
@@ -1083,11 +1087,25 @@ function AdminSettings({
       setValidation(t('admin.presetsInvalid'));
       return;
     }
+    const whole = (text: string, max: number) =>
+      !text.trim()
+        ? null
+        : /^\d+$/.test(text.trim()) && Number(text) <= max
+        ? Number(text)
+        : NaN;
+    const traderStats = {
+      winRate: whole(statText('winRate'), 100),
+      trades: whole(statText('trades'), 1000000),
+    };
+    if (Number.isNaN(traderStats.winRate) || Number.isNaN(traderStats.trades)) {
+      setValidation(t('admin.statsInvalid'));
+      return;
+    }
     setValidation('');
     mutate(
       '/admin/settings',
       {
-        settings: { ...current, presets: amounts },
+        settings: { ...current, presets: amounts, traderStats },
         previousSettings: base ?? settings,
       },
       reset,
@@ -1097,6 +1115,7 @@ function AdminSettings({
   function reset() {
     setDraft(null);
     setPresets({});
+    setStats({});
     setBase(null);
     setValidation('');
   }
@@ -1171,6 +1190,28 @@ function AdminSettings({
           onValueChange={traderStatsVisible => update({ traderStatsVisible })}
         />
       </View>
+      <Text style={s.small}>{t('admin.statsNote')}</Text>
+      {(['winRate', 'trades'] as const).map(key => (
+        <View key={key}>
+          <Text style={s.small}>
+            {t(key === 'winRate' ? 'admin.statsWinRate' : 'admin.statsTrades')}
+          </Text>
+          <TextInput
+            accessibilityLabel={t(
+              key === 'winRate' ? 'admin.statsWinRate' : 'admin.statsTrades',
+            )}
+            value={statText(key)}
+            onChangeText={value => {
+              beginEdit();
+              setStats({ ...stats, [key]: value });
+            }}
+            placeholder={t('admin.statsAuto')}
+            keyboardType="number-pad"
+            editable={!busy}
+            style={s.input}
+          />
+        </View>
+      ))}
       <Text style={s.bold}>{t('admin.presets')}</Text>
       <Text style={s.small}>{t('admin.presetsNote')}</Text>
       {currencies.map(code => (

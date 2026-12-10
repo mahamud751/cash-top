@@ -32,6 +32,8 @@ export type Settings = {
   instructions?: Record<'deposit' | 'withdraw', string>;
   traderVisible?: boolean;
   traderStatsVisible?: boolean;
+  /** Numbers for the "Win rate · trades" line set by the admin; null is automatic. */
+  traderStats?: { winRate: number | null; trades: number | null };
   /** Title of the trading desk chart; '' keeps the app's own. */
   chartTitle?: string;
 };

@@ -1258,3 +1258,48 @@ test('a withdrawal says which method and account to pay', () =>
     );
     assert.equal(notes.filter(note => note.startsWith('Pay to')).length, 1);
   }));
+
+test('the admin can set the win rate and trades on the trader card', () =>
+  withWallet(async call => {
+    const key = 'demo-test';
+    const [, opening] = await call('/wallet');
+    assert.deepEqual(opening.settings.traderStats, {
+      winRate: null,
+      trades: null,
+    });
+    const save = traderStats =>
+      call(
+        '/admin/settings',
+        { settings: { ...opening.settings, traderStats } },
+        key,
+      );
+    assert.equal((await save({ winRate: 87, trades: 1250 }))[0], 200);
+    assert.deepEqual((await call('/wallet'))[1].settings.traderStats, {
+      winRate: 87,
+      trades: 1250,
+    });
+    // Other settings changes keep them.
+    const [, current] = await call('/wallet');
+    const { traderStats, ...rest } = current.settings;
+    assert.equal(
+      (
+        await call(
+          '/admin/settings',
+          { settings: { ...rest, name: 'Cash Two' } },
+          key,
+        )
+      )[0],
+      200,
+    );
+    assert.equal((await call('/wallet'))[1].settings.traderStats.winRate, 87);
+    assert.equal((await save({ winRate: null, trades: null }))[0], 200);
+    for (const bad of [
+      { winRate: 101, trades: 1 },
+      { winRate: -1, trades: 1 },
+      { winRate: 50.5, trades: 1 },
+      { winRate: 50, trades: -2 },
+      { winRate: '50', trades: 1 },
+    ])
+      assert.equal((await save(bad))[0], 400);
+    assert.equal(traderStats.trades, 1250);
+  }));
