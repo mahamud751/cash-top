@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CardGradient, Icon, IncomeWave } from './Visuals';
-import { ReferralCard } from './Referral';
 import { money, type Wallet, type Currency } from './Wallet';
 import { digits, t, useLanguage } from './i18n';
 
@@ -293,11 +292,6 @@ export function DashboardOverview({
           )}
         </View>
       </View>
-      <ReferralCard
-        referral={wallet.referral}
-        referCode={wallet.referCode}
-        format={n => (hidden ? '••••' : amount(n, currency))}
-      />
     </>
   );
 }

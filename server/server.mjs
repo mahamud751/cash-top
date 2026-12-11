@@ -784,7 +784,24 @@ const consoleFiles = {
   '/console/app.js': consoleFile('app.js', 'text/javascript; charset=utf-8'),
   '/console/style.css': consoleFile('style.css', 'text/css; charset=utf-8'),
 };
+// The page links its script and styles with a version taken from their
+// contents, so a browser or CDN copy kept from before an update is never used.
+const consoleAssetVersion = (route) =>
+  createHash('sha256')
+    .update(consoleFiles[route].body)
+    .digest('hex')
+    .slice(0, 12);
+const consolePage = (file) =>
+  file.body
+    .toString('utf8')
+    .replace(
+      /(["'])(\/console\/(?:app\.js|style\.css))\1/g,
+      (_, quote, route) =>
+        `${quote}${route}?v=${consoleAssetVersion(route)}${quote}`,
+    );
 function sendConsole(res, file) {
+  const body =
+    file === consoleFiles['/console'] ? consolePage(file) : file.body;
   res.writeHead(200, {
     'Content-Type': file.type,
     'Cache-Control': 'no-cache',
@@ -793,7 +810,7 @@ function sendConsole(res, file) {
     'Content-Security-Policy':
       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
   });
-  res.end(file.body);
+  res.end(body);
 }
 
 function respond(res, status, data) {

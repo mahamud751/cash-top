@@ -30,6 +30,7 @@ import { CandleChart, Chart, Icon, IconName } from './src/Visuals';
 import { SignIn } from './src/SignIn';
 import { DashboardOverview } from './src/DashboardOverview';
 import { LearnScreen, learnCards } from './src/Learn';
+import { ReferralCard } from './src/Referral';
 import { LiveChat, LiveChatButton } from './src/LiveChat';
 import { DepositPage } from './src/DepositPage';
 import { clearSession, loadSession, saveSession } from './src/Session';
@@ -1514,7 +1515,7 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
   useLanguage();
   const insets = useSafeAreaInsets();
   const [panel, setPanel] = useState<
-    'menu' | 'learn' | 'currency' | 'notifications' | null
+    'menu' | 'learn' | 'currency' | 'notifications' | 'refer' | null
   >(null);
   const screenName = (name: Tab) => t(`tab.${name}`);
   const [chatOpen, setChatOpen] = useState(false);
@@ -2234,6 +2235,8 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
                     ? settings.name
                     : panel === 'currency'
                     ? t('panel.currency')
+                    : panel === 'refer'
+                    ? t('refer.title')
                     : t('panel.notifications')}
                 </Text>
                 <Pressable
@@ -2274,6 +2277,23 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
                       </Text>
                     </Pressable>
                   )}
+                  {!!wallet?.referral && !!wallet.referCode && (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => setPanel('refer')}
+                      style={s.drawerItem}
+                    >
+                      <Icon name="gift" color="#216571" />
+                      <Text style={[s.bold, s.referLabel]}>
+                        {t('refer.title')}
+                      </Text>
+                      <View style={s.referCount}>
+                        <Text style={s.referCountText}>
+                          {digits(String(wallet.referral.invited))}
+                        </Text>
+                      </View>
+                    </Pressable>
+                  )}
                   <View style={s.drawerLanguage}>
                     <View style={s.languageTitle}>
                       <Icon name="globe" color="#216571" />
@@ -2292,6 +2312,15 @@ function Dashboard({ onSignOut }: { onSignOut: () => void }) {
                     <Text style={s.link}>{t('menu.signOut')}</Text>
                   </Pressable>
                 </>
+              )}
+              {panel === 'refer' && (
+                <ScrollView>
+                  <ReferralCard
+                    referral={wallet?.referral}
+                    referCode={wallet?.referCode}
+                    format={n => (hidden ? '••••' : money(n, currency))}
+                  />
+                </ScrollView>
               )}
               {panel === 'currency' && (
                 <CurrencyChoices
@@ -2676,6 +2705,16 @@ const s = S.create({
     borderRadius: 12,
   },
   currentItem: { backgroundColor: '#d4e6e9' },
+  referLabel: { flex: 1 },
+  referCount: {
+    minWidth: 28,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 14,
+    backgroundColor: '#112e49',
+    alignItems: 'center',
+  },
+  referCountText: { color: '#f6b98a', fontSize: 14, fontWeight: '800' },
   dismiss: {
     width: 40,
     height: 40,

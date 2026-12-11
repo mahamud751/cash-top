@@ -8,9 +8,9 @@ const navy = '#112e49';
 const teal = '#176771';
 const muted = '#556477';
 
-// The dashboard's "Refer & earn" card: the user's refer code, how many friends
-// joined and deposited, the commission earned, and the admin's rules. Hidden
-// when the admin has turned both commissions off.
+// The side menu's "Refer & earn" card: the user's refer code, how many friends
+// joined and deposited, the commission earned, and the admin's rules. The
+// counts always show; the rules only for commissions the admin has turned on.
 export function ReferralCard({
   referral,
   referCode,
@@ -23,7 +23,6 @@ export function ReferralCard({
 }) {
   if (!referral || !referCode) return null;
   const { depositBonus, dailyRate, dailyMin, active } = referral;
-  if (depositBonus <= 0 && dailyRate <= 0) return null;
   const percent = digits(String(dailyRate / 100)) + '%';
   const reached = active >= dailyMin;
   const progress = Math.min(1, active / dailyMin);
