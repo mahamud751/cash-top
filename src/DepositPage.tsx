@@ -283,7 +283,7 @@ export function DepositPage({
                 </>
               )}
             </View>
-            {!!page && (
+            {!!page && !withdraw && (
               <View style={[p.card, p.binance]}>
                 <View style={p.flex}>
                   <Text style={p.cardTitle}>{shown('binanceTitle')}</Text>

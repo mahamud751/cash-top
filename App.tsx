@@ -640,15 +640,6 @@ function SimulatedMarket({ rate, title }: { rate: number; title?: string }) {
         <Text style={s.axisText}>{time(candles[0].time)}</Text>
         <Text style={s.axisText}>{time(candles[candles.length - 1].time)}</Text>
       </View>
-      <View style={s.ohlc}>
-        {(['open', 'high', 'low', 'close'] as const).map(part => (
-          <View key={part}>
-            <Text style={s.axisText}>{t(`market.${part}`)}</Text>
-            <Text style={s.amount}>{digits(shown[part].toFixed(2))}</Text>
-          </View>
-        ))}
-      </View>
-      <Text style={s.small}>{t('market.disclaimer')}</Text>
     </View>
   );
 }
